@@ -50,7 +50,12 @@ class AnalysisArtifacts:
 
 
 def _cost_usd(cr: CostRecord) -> float:
-    return cr.gateway_reported_usd if cr.gateway_reported_usd is not None else cr.snapshot_usd
+    # Preserve official catalog list USD (snapshot_usd) when subscription gateways report cost=0.0
+    if cr.gateway_reported_usd is not None and (
+        cr.gateway_reported_usd > 0.0 or cr.snapshot_usd == 0.0
+    ):
+        return cr.gateway_reported_usd
+    return cr.snapshot_usd
 
 
 def run_analysis(

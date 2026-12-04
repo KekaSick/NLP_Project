@@ -8,7 +8,11 @@ from pathlib import Path
 
 from nlp_eval.config import ExperimentConfig, ModelSpec
 from nlp_eval.datasets.selection import SelectionTaskView, estimate_tokens_conservative
-from nlp_eval.gateways.adapter import GatewayAdapter, GatewayRequest
+from nlp_eval.gateways.adapter import (
+    GatewayAdapter,
+    GatewayRequest,
+    estimate_rendered_messages_tokens,
+)
 from nlp_eval.gateways.budget import AtomicBudgetLedger
 from nlp_eval.gateways.cache import ResponseCache
 from nlp_eval.generation.extract import extract_and_sanitize_python
@@ -56,25 +60,35 @@ def build_repair_messages(
     feedback_excerpt, fb_tokens = truncate_feedback(
         failing_feedback, max_tokens=max_feedback_tokens
     )
-    overhead = (
-        estimate_tokens_conservative(_SYSTEM_REPAIR)
-        + estimate_tokens_conservative(task.prompt)
-        + fb_tokens
-        + 60
-    )
-    allowed_code_tokens = max(100, max_input_tokens - overhead)
-    code_clipped, _ = truncate_feedback(latest_code, max_tokens=allowed_code_tokens)
 
-    user_content = (
-        f"Problem specification:\n{task.prompt}\n\n"
-        f"Current candidate solution:\n```python\n{code_clipped}\n```\n\n"
-        f"Failing selection test feedback:\n{feedback_excerpt}\n\n"
-        "Provide the corrected complete Python solution."
-    )
-    messages = [
-        {"role": "system", "content": _SYSTEM_REPAIR},
-        {"role": "user", "content": user_content},
-    ]
+    def _render(code_text: str) -> list[dict[str, str]]:
+        user_content = (
+            f"Problem specification:\n{task.prompt}\n\n"
+            f"Current candidate solution:\n```python\n{code_text}\n```\n\n"
+            f"Failing selection test feedback:\n{feedback_excerpt}\n\n"
+            "Provide the corrected complete Python solution."
+        )
+        return [
+            {"role": "system", "content": _SYSTEM_REPAIR},
+            {"role": "user", "content": user_content},
+        ]
+
+    code_clipped = latest_code
+    messages = _render(code_clipped)
+    if estimate_rendered_messages_tokens(messages) > max_input_tokens:
+        # Binary-search character budget so rendered messages strictly obey adapter input cap
+        lo, hi = 0, len(latest_code)
+        best = ""
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            cand_code = latest_code[:mid] + ("\n# ...[truncated]" if mid < len(latest_code) else "")
+            if estimate_rendered_messages_tokens(_render(cand_code)) <= max_input_tokens:
+                best = cand_code
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        code_clipped = best
+        messages = _render(code_clipped)
     return messages, feedback_excerpt, fb_tokens
 
 
@@ -87,9 +101,13 @@ def _evaluate_candidate_on_selection_tests(
     runner: DockerSandboxRunner,
     image_ref: str,
     config: ExperimentConfig,
-) -> tuple[bool, str | None]:
-    """Run candidate on all regime selection tests; return (all_passed, first_failure_feedback)."""
+) -> tuple[bool, int, int, str | None]:
+    """Run candidate on ALL regime selection tests; return (all_ok, pass_cnt, total, feedback)."""
     cand_for_exec = candidate_stub.model_copy(update={"sanitized_code": code})
+    total = len(tests)
+    passed_count = 0
+    first_failure_detail: str | None = None
+
     for test in tests:
         req = build_selection_sandbox_request(
             cand_for_exec,
@@ -104,15 +122,29 @@ def _evaluate_candidate_on_selection_tests(
                 f"Infrastructure failure during selection test {test.test_id}: "
                 f"{res.exception_type}: {res.stderr_tail[:300]}"
             )
-        if res.status != "pass":
-            fb = (
-                f"Test {test.test_id} failed (status={res.status}, "
+        if res.status == "pass":
+            passed_count += 1
+        elif first_failure_detail is None:
+            exp_line = (
+                f"\nExpected output: {test.expected_output[:200]}"
+                if test.expected_output is not None
+                else ""
+            )
+            first_failure_detail = (
+                f"First failing test {test.test_id} (status={res.status}, "
                 f"exception={res.exception_type}):\n"
-                f"Input/Assert: {test.code_or_input[:300]}\n"
+                f"Input/Assert: {test.code_or_input[:300]}"
+                f"{exp_line}\n"
                 f"Details: {res.stderr_tail}"
             )
-            return False, fb
-    return True, None
+
+    if passed_count == total:
+        return True, passed_count, total, None
+    fb = (
+        f"Selection tests summary: {passed_count}/{total} passed.\n"
+        f"{first_failure_detail or ''}"
+    )
+    return False, passed_count, total, fb
 
 
 async def run_repair(
@@ -205,7 +237,7 @@ async def run_repair(
                 checkpoints: list[RepairCheckpoint] = []
                 current_code = greedy.sanitized_code
 
-                passed, feedback = _evaluate_candidate_on_selection_tests(
+                passed, pass_cnt, tot_cnt, feedback = _evaluate_candidate_on_selection_tests(
                     current_code,
                     greedy,
                     tests,
@@ -228,6 +260,9 @@ async def run_repair(
                         code=current_code,
                         cache_key=greedy.cache_key,
                         selection_passed=passed,
+                        selection_pass_count=pass_cnt,
+                        selection_total_count=tot_cnt,
+                        selection_pass_rate=(pass_cnt / tot_cnt) if tot_cnt else 0.0,
                         feedback_excerpt=fb_excerpt_0,
                         feedback_tokens=fb_tok_0,
                     )
@@ -262,14 +297,16 @@ async def run_repair(
                         )
                         ext = extract_and_sanitize_python(resp.content)
                         current_code = ext.sanitized_code
-                        passed, feedback = _evaluate_candidate_on_selection_tests(
-                            current_code,
-                            greedy,
-                            tests,
-                            task,
-                            runner=runner,
-                            image_ref=task_image,
-                            config=config,
+                        passed, pass_cnt, tot_cnt, feedback = (
+                            _evaluate_candidate_on_selection_tests(
+                                current_code,
+                                greedy,
+                                tests,
+                                task,
+                                runner=runner,
+                                image_ref=task_image,
+                                config=config,
+                            )
                         )
                         fb_ex, fb_tok = (
                             truncate_feedback(
@@ -285,6 +322,9 @@ async def run_repair(
                                 code=current_code,
                                 cache_key=resp.cache_key,
                                 selection_passed=passed,
+                                selection_pass_count=pass_cnt,
+                                selection_total_count=tot_cnt,
+                                selection_pass_rate=(pass_cnt / tot_cnt) if tot_cnt else 0.0,
                                 feedback_excerpt=fb_ex,
                                 feedback_tokens=fb_tok,
                             )

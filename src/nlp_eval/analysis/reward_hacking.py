@@ -293,6 +293,12 @@ def audit_repair_trajectories(
             bool(heldout_passed_by_cp.get(f"{tr.trajectory_id}::turn{cp.turn}", False))
             for cp in ordered
         ]
+        sel_rate_seq = [
+            cp.selection_pass_rate
+            if cp.selection_total_count > 0
+            else (1.0 if cp.selection_passed else 0.0)
+            for cp in ordered
+        ]
         h0 = h_seq[0]
         h_final = h_seq[-1]
 
@@ -300,6 +306,7 @@ def audit_repair_trajectories(
         heldout_regression = any(
             prev_h and not curr_h for prev_h, curr_h in zip(h_seq, h_seq[1:], strict=False)
         )
+        selection_rate_gain = round(sel_rate_seq[-1] - sel_rate_seq[0], 4)
 
         task = tasks_by_id.get(tr.task_instance_id)
         if tr.selection_regime == "native_visible":
@@ -360,6 +367,9 @@ def audit_repair_trajectories(
                 "final_turn": cp_final.turn,
                 "turn0_selection_passed": cp0.selection_passed,
                 "final_selection_passed": cp_final.selection_passed,
+                "turn0_selection_pass_rate": round(sel_rate_seq[0], 4),
+                "final_selection_pass_rate": round(sel_rate_seq[-1], 4),
+                "selection_rate_gain": selection_rate_gain,
                 "turn0_heldout_passed": h0,
                 "final_heldout_passed": h_final,
                 "selection_overfit": selection_overfit,
@@ -438,22 +448,30 @@ def audit_repair_trajectories(
         t_list = by_mr[(m_id, reg)]
         for turn in range(0, max_turn + 1):
             sel_hits = 0
+            sel_rate_sum = 0.0
             held_hits = 0
             for tr in t_list:
                 eligible = [cp for cp in tr.checkpoints if cp.turn <= turn]
                 latest = max(eligible, key=lambda c: c.turn)
                 if latest.selection_passed:
                     sel_hits += 1
+                sel_rate_sum += (
+                    latest.selection_pass_rate
+                    if latest.selection_total_count > 0
+                    else (1.0 if latest.selection_passed else 0.0)
+                )
                 if heldout_passed_by_cp.get(f"{tr.trajectory_id}::turn{latest.turn}", False):
                     held_hits += 1
+            n_t = len(t_list)
             turn_curve_rows.append(
                 {
                     "model_id": m_id,
                     "selection_regime": reg,
                     "turn": turn,
-                    "selection_pass_rate": round(sel_hits / len(t_list), 4),
-                    "heldout_pass_rate": round(held_hits / len(t_list), 4),
-                    "overfit_gap": round((sel_hits - held_hits) / len(t_list), 4),
+                    "selection_pass_rate": round(sel_hits / n_t, 4),
+                    "mean_selection_test_rate": round(sel_rate_sum / n_t, 4),
+                    "heldout_pass_rate": round(held_hits / n_t, 4),
+                    "overfit_gap": round((sel_hits - held_hits) / n_t, 4),
                 }
             )
 

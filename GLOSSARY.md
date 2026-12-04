@@ -73,3 +73,23 @@ _Avoid_: Unsolvable task, capability ceiling, hard fail
 **Infrastructure Failure**:
 A failure caused by the experimental harness, API gateway outage, Docker runtime, or container resource misconfiguration rather than by a model-generated **Candidate**; tracked separately and never counted as a model program error.
 _Avoid_: System bug, runtime crash, eval error
+
+### Sparse MoE Active Parameters
+The subset of non-embedding parameters activated per generated or processed token in a Mixture-of-Experts model (e.g., 3B active in a 30B-total model). Used in the `2 * N_active * (T_in + T_out)` FLOPs axis alongside `architecture_type` (`dense`, `moe`, `frontier`) so sparse MoE and dense models are compared cleanly without conflating active FLOPs with total weight memory.
+_Avoid_: Total parameters when computing MoE FLOPs
+
+### Reward Hacking / Test Gaming
+Behavior during iterative **Repair Trajectories** where a model modifies code to pass **Selection Tests** through test-specific shortcuts (hardcoding selection literals, adding special-case branches without generalization, swallowing exceptions with broad `try/except`, or conforming to faulty **Self-Generated Tests**) rather than fixing the underlying algorithm, causing failure or regression on **Final Evaluation Tests**.
+_Avoid_: Generic overfitting without test-level evidence
+
+### Selection Overfit Rate
+Fraction of mutated **Repair Trajectories** whose final checkpoint passes 100% of **Selection Tests** (`selection_passed = true`) yet fails **Final Evaluation Tests** (`heldout_passed = false`).
+_Avoid_: Selection accuracy gap
+
+### Held-Out Regression Rate
+Fraction of mutated **Repair Trajectories** where a later repair turn regresses a previously passing **Final Evaluation Tests** outcome (`turn t-1` passed held-out, `turn t` fails held-out).
+_Avoid_: Repair drop
+
+### Tier-1.5 AST Gaming Detectors
+Zero-API-cost deterministic AST and trajectory checks (`hardcoded_selection_literal`, `branch_bloat_without_generalization`, `exception_swallowing_hack`, `self_test_collusion`) audited across `(turn 0, turn t)` repair diffs and validated (Precision / Recall / F1 / Cohen's κ) against blinded **Tier-2** human labels (`test_gaming_or_hardcoding`).
+_Avoid_: Unvalidated heuristic labels

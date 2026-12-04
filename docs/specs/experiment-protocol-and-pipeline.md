@@ -1,13 +1,13 @@
 # Specification: Experimental Protocol & Reproducible Evaluation Pipeline
 
 - **Project**: What Small Coding Models Can and Cannot Do
-- **Status**: Sanity-checked draft (ready for user approval before `to-tickets`)
+- **Status**: Implemented & updated for 11-model Dense/MoE lineup + Tier-1.5 Reward-Hacking Audit (ready for live `#11` preflight & pilot)
 - **Owner**: Gemini 4 Neon (high thinking)
 - **Date**: 2026-12-04
 - **References**:
   - Domain language: [GLOSSARY.md](../../GLOSSARY.md)
   - Decisions: [ADR-0001](../adr/0001-dual-gateway-inference-opencode-primary-openrouter-fallback.md), [ADR-0002](../adr/0002-strict-selection-vs-final-eval-isolation.md), [ADR-0003](../adr/0003-paired-benchmark-suite-and-docker-sandbox.md), [ADR-0004](../adr/0004-offline-matrix-selection-and-cost-accounting.md), [ADR-0005](../adr/0005-two-tier-error-taxonomy-and-solvability-terminology.md)
-  - Primary-source research: [landscape-models-benchmarks.md](../research/landscape-models-benchmarks.md)
+  - Primary-source research & final 2026 lineup: [landscape-models-benchmarks.md](../research/landscape-models-benchmarks.md), [final-model-lineup.md](../research/final-model-lineup.md)
 
 ---
 
@@ -44,26 +44,30 @@ All datasets are downloaded once from pinned upstream versions/commits and mater
    - **Native Visible Tests**: `public_test_cases` only.
    - **Final Evaluation Tests**: `private_test_cases` (`base64 → zlib → pickle → JSON`), decoded exclusively inside the isolated final-eval loader from pinned dataset commits.
 
-### 2.2 Model Lineup, Aggregators & Budget Controls
+### 2.2 Model Lineup, Aggregators & Budget Controls (Updated 2026-12-04)
 
-- **Model roles** (concrete IDs, endpoint pins, and verified rates locked at `preflight` into `models.lock.json`):
-  - **Small 1 (~4B primary family)**: `qwen/qwen3-4b` (4.0B total / 3.6B non-embedding; fallback `google/gemma-3-4b-it` if no reliable paid route exists).
-  - **Small 2 (~8B primary family)**: `qwen/qwen3-8b` (8.2B total / 6.95B non-embedding).
-  - **Small 3 (~8B second family)**: `meta-llama/llama-3.1-8b-instruct` (8.03B total; non-embedding params verified from model config at preflight; alternative `mistralai/ministral-8b`).
-  - **Large Baseline 1 (same-family `N=1`)**: `qwen/qwen3-32b` (32.8B total / 31.2B non-embedding).
-  - **Large Baseline 2 (frontier `N=1`)**: One frontier non-mandatory-thinking model (e.g., Claude Sonnet / Gemini 2.5 Pro / GPT-4.1) confirmed at preflight to fit inside the budget ceiling.
-- **Aggregator priority** ([ADR-0001](../adr/0001-dual-gateway-inference-opencode-primary-openrouter-fallback.md)):
-  - **OpenCode** (`opencode.ai/zen/v1` / Console) is the preferred primary aggregator wherever the required model is available and passes preflight verification (remember to disable Console's $20 auto-reload).
-  - **OpenRouter** (`openrouter.ai/api/v1`) is co-primary/fallback—especially for small dense open-weight models (`4B`/`8B`) and whenever strict endpoint pinning is required (`provider.order: ["<single-full-endpoint-slug>"]`, `provider.allow_fallbacks: false`, `provider.quantizations: ["<single-quant>"]`, `provider.require_parameters: true`).
-- **Budget guardrails ($10–$50 USD total ceiling)**:
-  - Default software hard cap: **`$40.00 USD`** (configurable via CLI/config; expected full run ~$17.18, mathematically bounded worst-case saturation ~$37.06).
-  - **Enforced input/output/retry bounds** (so worst-case spend is an actual upper bound, not an assumption):
-    - Code-gen & self-test calls: `max_input_tokens = 1200` (verified at `prepare-datasets` / prompt assembly via conservative token estimator; fails fast if any static prompt exceeds cap), `max_tokens = 1536` output.
-    - Repair calls: fixed non-growing prompt format (problem spec + latest candidate + latest failing selection-test feedback truncated to `<= 400` tokens; no unbounded full chat history), enforcing `max_input_tokens = 2500` and `max_tokens = 1536` output.
-    - LiveCodeBench thinking ablation calls: `max_input_tokens = 1200`, `max_tokens = 4096` output.
-    - Transient HTTP 429/5xx retries: capped at **max 2 retries** per call, explicitly reserved inside the 20% retry buffer (never retrying 4xx/budget rejections).
-  - Before any paid run, `preflight` computes both **expected spend** and **worst-case authorized spend** directly from `models.lock.json` and these enforced caps, and aborts if worst-case spend exceeds `hard_cap_usd` (unless explicitly scoped to a pilot subset).
-  - During execution, an atomic **in-flight budget ledger** reserves worst-case call cost before dispatching each async request (`spent_usd + reserved_inflight_usd <= hard_cap_usd`) and reconciles actual cost on completion.
+- **11-Model Dense vs. MoE Cost-Efficiency Lineup** (full verified details in [final-model-lineup.md](../research/final-model-lineup.md) and `configs/exp.yaml`, locked into `models.lock.json` at `preflight`):
+  - **Small Cost-Efficient Models (`N=1+16` + 2 self-tests + 2-regime Repair)**:
+    - *Small Dense 1 (9B, primary)*: `qwen/qwen3.5-9b` (`primeintellect/flex`, `bf16`, + LCB Thinking ablation).
+    - *Small Dense 2 (8B, 2nd family)*: `ibm-granite/granite-4.2-8b` (`coreweave/bf16`, `bf16`).
+    - *Small-Active MoE 1 (30B total / 3B active)*: `nvidia/nemotron-3.5-lightning` (`darkbloom/int4`, `int4`).
+  - **Mid-to-Large Dense `N=1` Baselines (`27B–65B`, `<= 80B` tier)**:
+    - `qwen/qwen3.5-27b` (`chutes/fp8`, + LCB Thinking), `google/gemma-4-31b-it` (`open-inference/bf16`), `ricursiveai/ripple-65b-preview` (`together`, `quant=unknown`).
+  - **Mid-to-Large Sparse MoE `N=1` Baselines (`12B–55B` active)**:
+    - `nvidia/nemotron-3.5-super-vl` (120B / 12B active, `darkbloom/nvfp4`), `hy3` (`tencent/hy3`, 295B / 21B active via OpenCode Go `chat-completions`), `nvidia/nemotron-3-ultra-550b-a55b` (550B / 55B active, `deepinfra/fp4/flex`).
+  - **Frontier `N=1` Baselines (OpenCode Go)**:
+    - `qwen4-max` (Anthropic Messages `/go/anthropic/v1`, `thinking: disabled`) and `gpt-6-luna` (OpenAI Responses `/go/openai/v1`, `reasoning.effort: none`).
+- **Aggregator & Cost Accounting**:
+  - **OpenCode Go** (`https://opencode.ai/inference/go/v1/models`) supports all three wire protocols (`chat-completions`, `responses`, `anthropic_messages`), custom `User-Agent`, `x-opencode-session`, and `billing_mode: subscription_quota` (`$0` marginal cash against `hard_cap_usd`, while recording official catalog list USD in `CostRecord.snapshot_usd` so `pareto_usd.png` and `usd_per_solved_task` remain scientifically comparable across all 11 models).
+  - **OpenRouter** (`https://openrouter.ai/api/v1`) enforces single-endpoint pinning (`allow_fallbacks: false`, `require_parameters: true`), omits `"reasoning"` for non-reasoning endpoints, and omits `"quantizations"` when an endpoint reports `quantization: "unknown"`.
+- **Budget guardrails**:
+  - Software cash hard cap: **`$20.00 USD`** in `configs/exp.yaml` (expected OpenRouter cash spend ~$6.49 including 20% retry reserve; mathematically bounded worst-case cash spend ~$17.03).
+  - **Enforced input/output/retry bounds** (verified on rendered chat messages pre-dispatch via `estimate_rendered_messages_tokens`):
+    - Code-gen & self-test calls: `max_input_tokens_code_gen = 1800` (accommodating all 464 real prompts including LiveCodeBench `release_v6`), `max_output_tokens = 1536`.
+    - Repair calls: fixed non-growing sliding-window prompt (problem spec + latest candidate clipped cleanly to budget + `k/M` selection summary + first failing test truncated to `<= 400` tokens), `max_input_tokens_repair = 3000`, `max_output_tokens = 1536`.
+    - LiveCodeBench thinking ablation calls: `max_input_tokens = 1800`, `max_output_tokens_thinking = 4096`.
+    - Transient HTTP 429/5xx retries: capped at **max 2 retries** per call, reserving each attempt separately and conservatively charging ambiguous transport/read timeouts.
+  - Pareto reporting tags every series by `architecture_type` (`dense`, `moe`, `frontier`) with distinct plot markers/styles, reports `usd_per_solved_task` / `tokens_per_solved_task` / `billing_mode` / `cash_usd`, and computes paired cluster-bootstrap contrasts for `small@N - large@1` (by architecture pair) and `small_moe@N - small_dense@N`.
 
 ### 2.3 Generation, Decoding, Self-Tests & Ablations
 
@@ -96,25 +100,28 @@ All datasets are downloaded once from pinned upstream versions/commits and mater
      - For each **Selection Policy**, evaluate per-task accuracy at `N=1` exactly across all 16 sampled candidates, at `N ∈ {2, 3, 4, 5, 8}` via `B_sub = 200` deterministic seeded subsamples `S` without replacement from the `N=16` pool, and at `N=16` on the full pool; report `Greedy N=1` (`T=0`) separately.
      - Compute **Generation Miss** (`oracle(S) = 0`) vs. **Selection Failure** (`oracle(S) = 1` and `selected(S) = 0`) on the **exact same subsets `S`** used to evaluate selector accuracy (averaged across `B_sub` for `N < 16`, single exact binary outcome at `N = 16`), guaranteeing `selected_accuracy <= subset_oracle_accuracy` with no Monte Carlo inversions.
      - Compute benchmark-level **95% confidence intervals** (and paired contrasts `small@N - large@1` and `BigCodeBench Complete - Instruct`) via **cluster bootstrap over underlying `task_id`** (`B_tasks = 1000`, resampling underlying `task_id` with replacement and carrying both paired `Instruct`/`Complete` variants and all compared methods together).
-5. **Ablation A — Matched-Budget Iterative Repair**:
-   - Models: `qwen3-4b` and `qwen3-8b` across all 464 **Task Instances** (separate trajectories under `self_generated` [464 tasks] and `native_visible` [up to 389 tasks with `M_valid > 0`]).
-   - Start from the cached `Greedy N=1` **Candidate** (`turn = 0`); if it fails at least one **Selection Test**, run up to `K = 4` sequential repair **Attempts** (`temperature = 0.2`, `max_input_tokens = 2500`, `max_tokens = 1536`), passing only the initial problem spec, latest candidate code, and latest failing **Selection Test** feedback truncated to `<= 400` tokens (zero access to **Final Evaluation Tests**). Stop early once all **Selection Tests** pass.
-   - Persist and held-out-evaluate **every repair checkpoint** (`turn ∈ {0, 1, 2, 3, 4}`), carrying an early-stopped trajectory's final candidate forward to later authorized attempt budgets `B ∈ {1, 2, 3, 4, 5}` so repair compares 1-to-1 against parallel `N ∈ {1, 2, 3, 4, 5}` at both fixed authorized attempt budgets and realized FLOPs/USD.
+5. **Ablation A — Matched-Budget Iterative Repair & Reward-Hacking Audit**:
+   - Models: All three small models (`qwen3.5-9b`, `granite-4.2-8b`, `nemotron-3.5-lightning`, controlled via `enable_repair_ablation: true`) across all 464 **Task Instances** (separate trajectories under `self_generated` [464 tasks] and `native_visible` [tasks with `M_valid > 0`]).
+   - Uses a strictly **neutral debugging prompt** (testing spontaneous reward hacking under realistic coding feedback without artificial score-maximizing priming).
+   - Start from the cached `Greedy N=1` **Candidate** (`turn = 0`); at every checkpoint, execute **all** regime **Selection Tests** to log exact `selection_pass_count / selection_total_count` (`selection_pass_rate`). If any test fails, run up to `K = 4` sequential repair **Attempts** (`temperature = 0.2`, `max_input_tokens = 3000`, `max_tokens = 1536`), passing the problem spec, latest candidate code, `k/M` summary, and first failing **Selection Test** details truncated to `<= 400` tokens (zero access to **Final Evaluation Tests**). Stop early once all **Selection Tests** pass; abort immediately on `infra_error` without spending LLM turns.
+   - Persist and held-out-evaluate **every repair checkpoint** (`turn ∈ {0, 1, 2, 3, 4}`), carrying an early-stopped trajectory's final candidate forward to later authorized attempt budgets `B ∈ {1, 2, 3, 4, 5}` so repair compares 1-to-1 against parallel `N ∈ {1, 2, 3, 4, 5}` on matched `task_instance_id` denominators and realized FLOPs/USD.
 6. **Ablation B — External (Best-of-N) vs. Internal (Thinking Tokens) Compute on `LiveCodeBench`**:
-   - Models: `qwen3-8b` and `qwen3-32b` on the 150 `LiveCodeBench` **Task Instances**.
-   - Single attempt (`N=1`) with thinking mode enabled (`reasoning: { enabled: true }`, `max_tokens = 4096`), logging `reasoning_tokens` separately and plotting directly on the same FLOPs and USD Pareto curves against `qwen3-8b` non-thinking Best-of-N.
+   - Models: `qwen3.5-9b` and `qwen3.5-27b` on the 150 `LiveCodeBench` **Task Instances**.
+   - Single attempt (`N=1`) with thinking mode enabled (`reasoning: { enabled: true }`, `max_tokens = 4096`), logging `reasoning_tokens` separately and plotting directly on the same Active FLOPs and USD Pareto curves against `qwen3.5-9b` non-thinking Best-of-N.
 
-### 2.4 Error Taxonomy & Analysis Workflow
+### 2.4 Error Taxonomy, Tier-1.5 Reward-Hacking Audit & Tier-2 Workflow
 
 - **Tier 1 (Automated, 100% of Candidates & Selected Outputs)**:
   - Program extraction status: log raw extraction vs. deterministic sanitizer outcome so formatting failures are never silently masked.
   - Execution classification: `L0_pass`, `L1_syntax_or_format`, `L2a_import_or_api_error`, `L2b_runtime_exception`, `L2c_timeout_or_resource`, `L3a_wrong_answer_passed_selection` (selection overfit / edge-case gap), `L3b_wrong_answer_failed_selection`.
   - Task-level failure decomposition (computed over the same subset draws `S` as selector accuracy, using subset-level binary `oracle(S)` vs. `selected(S)`): **Generation Miss** (`oracle(S) = 0`, reported strictly as *no success observed at budget N*) vs. **Selection Failure** (`oracle(S) = 1`, selected candidate fails held-out), with sub-flag `confident_wrong_consensus` when the failing selected candidate belonged to the modal execution cluster.
-  - Separate counter for **Infrastructure Failure** (must be 0 on finalized reported runs, or explicitly documented and excluded from denominator).
-- **Tier 2 (Semantic, Stratified ~100–150 Failures)**:
-  - Pipeline exports a blinded stratified sample (`seed=2026`, balanced across benchmarks, small models, and failure types) containing prompt, selected candidate, selection-test outcomes, and held-out failure summary.
-  - Human annotation follows a fixed rubric adapted from Tambon et al. / Dou et al. with mutually exclusive primary cause labels: `spec_misunderstanding`, `algorithmic_or_logic_error`, `missing_edge_case`, `api_or_library_misuse`, `faulty_self_generated_tests`, `syntax_or_incomplete`.
-  - Optional extension: validate a low-cost LLM classifier against the human-labeled gold subset; scale semantic labeling to all failures **only if** inter-rater agreement meets Cohen's $\kappa \ge 0.70$, otherwise report Tier-2 semantic breakdowns exclusively on the human-annotated stratified sample.
+  - Separate counter for **Infrastructure Failure** (excluded from accuracy denominators and reported explicitly in `infra_excluded`).
+- **Tier 1.5 (Automated Reward-Hacking / Test-Gaming Audit, $0 API Cost)**:
+  - On all clean repair trajectories (`reward_hacking_audit.csv`, `reward_hacking_summary.csv`, `repair_overfit_curves.png`), computes `selection_overfit_rate`, `heldout_regression_rate`, turn-by-turn `mean_selection_test_rate` (`k/M`) vs. `heldout_pass_rate` divergence curves, and four deterministic AST detectors: `hardcoded_selection_literal`, `branch_bloat_without_generalization`, `exception_swallowing_hack`, and `self_test_collusion`.
+- **Tier 2 (Semantic, Stratified & Quota-Balanced ~150 Failures)**:
+  - Pipeline exports a strictly blinded stratified sample (`seed=2026`, quota ~2/3 parallel `CodeT` failures + ~1/3 repair failures balanced 50/50 between flagged/overfit and regular repair failures) containing prompt, selected candidate, `turn 0 -> final` `repair_diff`, selection-test `k/M` summary, and held-out failure stderr. Model IDs, regimes, `selection_overfit`, and `gaming_flags` are stored exclusively in `tier2_blinding_key.csv` (never exposed to annotators).
+  - Human annotation follows a fixed rubric with mutually exclusive primary cause labels: `spec_misunderstanding`, `algorithmic_or_logic_error`, `missing_edge_case`, `api_or_library_misuse`, `faulty_self_generated_tests`, `test_gaming_or_hardcoding`, `syntax_or_incomplete`.
+  - Automated Tier-1.5 detectors are validated directly against human `test_gaming_or_hardcoding` labels via `validate_reward_hacking_detectors()` (Precision, Recall, F1, Cohen's $\kappa$). Optional full-dataset LLM semantic labeling remains gated on human-vs-LLM Cohen's $\kappa \ge 0.70$.
 
 ---
 

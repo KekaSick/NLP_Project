@@ -88,6 +88,24 @@ def run_analysis(
             self_tests_by_key[(st.model_id, st.task_instance_id)].append(st)
 
     arch_by_model: dict[str, str] = {m.model_id: m.architecture_type for m in config.models}
+    billing_by_model: dict[str, str] = {m.model_id: m.billing_mode for m in config.models}
+
+    def _cost_efficiency_cols(
+        model_id: str,
+        method_usd: float,
+        method_tokens: int,
+        solved_count: float,
+    ) -> dict[str, Any]:
+        bmode = billing_by_model.get(model_id, "per_token")
+        cash_usd = 0.0 if bmode == "subscription_quota" else method_usd
+        usd_per_solved = round(method_usd / solved_count, 6) if solved_count > 1e-9 else ""
+        tok_per_solved = round(method_tokens / solved_count, 2) if solved_count > 1e-9 else ""
+        return {
+            "billing_mode": bmode,
+            "cash_usd": round(cash_usd, 6),
+            "usd_per_solved_task": usd_per_solved,
+            "tokens_per_solved_task": tok_per_solved,
+        }
 
     cand_by_id = {c.candidate_id: c for c in candidates}
     held_cand_by_id = {h.target_id: h for h in heldout if h.target_kind == "candidate"}
@@ -295,11 +313,13 @@ def run_analysis(
 
         # Honest per-method Pareto point (Fix #8 — no post-hoc max across methods!)
         method_label = f"{model_id}:{regime}:{policy}:N={budget_n}"
+        solved_est = sum(inst_score_map.values())
+        m_arch = arch_by_model.get(model_id, "dense")
         pareto_rows.append(
             {
                 "method": method_label,
                 "model_id": model_id,
-                "architecture_type": arch_by_model.get(model_id, "dense"),
+                "architecture_type": m_arch,
                 "regime": regime,
                 "policy": policy,
                 "budget_n": budget_n,
@@ -307,16 +327,34 @@ def run_analysis(
                 "method_usd": round(m_usd, 6),
                 "method_flops": round(m_flops, 2) if m_flops is not None else "",
                 "method_tokens": m_tokens,
+                **_cost_efficiency_cols(model_id, m_usd, m_tokens, solved_est),
             }
         )
         if policy == "codet_sqrt" and regime == "self_generated":
             scaling_points.append(
-                {"series": f"{model_id} (CodeT self)", "x": budget_n, "y": mean_acc}
+                {
+                    "series": f"{model_id} [{m_arch}] (CodeT self)",
+                    "arch": m_arch,
+                    "x": budget_n,
+                    "y": mean_acc,
+                }
             )
-            pareto_usd_pts.append({"series": f"{model_id} (CodeT self)", "x": m_usd, "y": mean_acc})
+            pareto_usd_pts.append(
+                {
+                    "series": f"{model_id} [{m_arch}] (CodeT self)",
+                    "arch": m_arch,
+                    "x": m_usd,
+                    "y": mean_acc,
+                }
+            )
             if m_flops is not None:
                 pareto_flops_pts.append(
-                    {"series": f"{model_id} (CodeT self)", "x": m_flops, "y": mean_acc}
+                    {
+                        "series": f"{model_id} [{m_arch}] (CodeT self)",
+                        "arch": m_arch,
+                        "x": m_flops,
+                        "y": mean_acc,
+                    }
                 )
 
     # 2. Single-attempt baselines (Greedy N=1 and Thinking N=1)
@@ -380,11 +418,13 @@ def run_analysis(
                     "task_count": len(tid_map),
                 }
             )
+        s_arch = arch_by_model.get(m_id, "dense")
+        s_solved = sum(s_map.values())
         pareto_rows.append(
             {
                 "method": f"{m_id}:{mode}:single_attempt:N=1",
                 "model_id": m_id,
-                "architecture_type": arch_by_model.get(m_id, "dense"),
+                "architecture_type": s_arch,
                 "regime": mode,
                 "policy": "single_attempt",
                 "budget_n": 1,
@@ -392,12 +432,25 @@ def run_analysis(
                 "method_usd": round(s_usd, 6),
                 "method_flops": round(s_flops, 2) if s_flops is not None else "",
                 "method_tokens": s_tokens,
+                **_cost_efficiency_cols(m_id, s_usd, s_tokens, s_solved),
             }
         )
-        pareto_usd_pts.append({"series": f"{m_id} ({mode} N=1)", "x": s_usd, "y": mean_acc})
+        pareto_usd_pts.append(
+            {
+                "series": f"{m_id} [{s_arch}] ({mode} N=1)",
+                "arch": s_arch,
+                "x": s_usd,
+                "y": mean_acc,
+            }
+        )
         if s_flops is not None:
             pareto_flops_pts.append(
-                {"series": f"{m_id} ({mode} N=1)", "x": s_flops, "y": mean_acc}
+                {
+                    "series": f"{m_id} [{s_arch}] ({mode} N=1)",
+                    "arch": s_arch,
+                    "x": s_flops,
+                    "y": mean_acc,
+                }
             )
 
     # 3. Repair trajectories with matched task_instance_id denominator vs parallel (Fix #8 & #10)
@@ -441,11 +494,13 @@ def run_analysis(
                 if thf:
                     rep_flops += tfl
                     has_rep_flops = True
+            r_arch = arch_by_model.get(m_id, "dense")
+            r_solved = acc * len(clean_trajs)
             pareto_rows.append(
                 {
                     "method": f"{m_id}:{reg}:repair:B={b}",
                     "model_id": m_id,
-                    "architecture_type": arch_by_model.get(m_id, "dense"),
+                    "architecture_type": r_arch,
                     "regime": reg,
                     "policy": "iterative_repair",
                     "budget_n": b,
@@ -453,6 +508,7 @@ def run_analysis(
                     "method_usd": round(rep_usd, 6),
                     "method_flops": round(rep_flops, 2) if has_rep_flops else "",
                     "method_tokens": rep_tokens,
+                    **_cost_efficiency_cols(m_id, rep_usd, rep_tokens, r_solved),
                 }
             )
             repair_plot_pts.append({"series": f"{m_id} repair ({reg})", "x": b, "y": acc})
@@ -490,6 +546,7 @@ def run_analysis(
             paired_contrast_rows.append(
                 {
                     "contrast": "bigcodebench_complete_minus_instruct",
+                    "arch_pair": arch_by_model.get(m_id, "dense"),
                     "lhs": f"{m_id}:{reg}:{pol}:N={n_b}:complete",
                     "rhs": f"{m_id}:{reg}:{pol}:N={n_b}:instruct",
                     "mean_diff": round(d_mean, 4),
@@ -521,6 +578,10 @@ def run_analysis(
                 paired_contrast_rows.append(
                     {
                         "contrast": "small_at_n_minus_large_greedy",
+                        "arch_pair": (
+                            f"{arch_by_model.get(m_id, 'dense')}"
+                            f"_vs_{arch_by_model.get(l_id, 'dense')}"
+                        ),
                         "lhs": f"{m_id}:{reg}:{pol}:N={n_b}",
                         "rhs": f"{l_id}:greedy:N=1",
                         "mean_diff": round(d_mean, 4),
@@ -529,6 +590,46 @@ def run_analysis(
                         "paired_tasks": len(diffs_sl),
                     }
                 )
+
+    # (c) Direct Small MoE vs. Small Dense paired contrasts at matched (regime, codet_sqrt, N)
+    small_moe_ids = [
+        m.model_id
+        for m in config.models
+        if m.role in ("small_primary", "small_secondary") and m.architecture_type == "moe"
+    ]
+    small_dense_ids = [
+        m.model_id
+        for m in config.models
+        if m.role in ("small_primary", "small_secondary") and m.architecture_type == "dense"
+    ]
+    for moe_id in small_moe_ids:
+        for dense_id in small_dense_ids:
+            for (m_id, reg, pol, n_b), moe_map in sorted(method_inst_scores.items()):
+                if m_id != moe_id or pol != "codet_sqrt":
+                    continue
+                dense_map = method_inst_scores.get((dense_id, reg, pol, n_b))
+                if not dense_map:
+                    continue
+                diffs_md: dict[str, list[float]] = defaultdict(list)
+                for iid, m_score in moe_map.items():
+                    if iid in dense_map and iid in tasks_by_id:
+                        diffs_md[tasks_by_id[iid].task_id].append(m_score - dense_map[iid])
+                if diffs_md:
+                    d_mean, d_lo, d_hi = cluster_bootstrap_paired_diff(
+                        diffs_md, b_tasks=b_tasks, seed=config.seed
+                    )
+                    paired_contrast_rows.append(
+                        {
+                            "contrast": "small_moe_minus_small_dense",
+                            "arch_pair": "moe_vs_dense",
+                            "lhs": f"{moe_id}:{reg}:{pol}:N={n_b}",
+                            "rhs": f"{dense_id}:{reg}:{pol}:N={n_b}",
+                            "mean_diff": round(d_mean, 4),
+                            "ci95_low": round(d_lo, 4),
+                            "ci95_high": round(d_hi, 4),
+                            "paired_tasks": len(diffs_md),
+                        }
+                    )
 
     # 5. Tier-1 error breakdown & Tier-2 blinded annotation packet FROM FROZEN DECISIONS (Fix #11)
     matrix_by_cand_source: dict[tuple[str, str], list[ExecutionMatrixRecord]] = defaultdict(list)
@@ -648,13 +749,16 @@ def run_analysis(
                     "repair_overfit" if rh["selection_overfit"] else "repair_failed"
                 ),
                 "confident_wrong_consensus": False,
+                "selection_overfit": rh["selection_overfit"],
+                "any_gaming_flag": rh["any_gaming_flag"],
                 "prompt": task.prompt if task else "",
                 "selected_code": final_cp.code,
                 "repair_diff": rh["repair_diff"],
                 "gaming_flags": rh["gaming_flags"],
                 "selection_summary": (
                     f"repair:{tr.selection_regime} turn {final_cp.turn} "
-                    f"(selection_passed={final_cp.selection_passed})"
+                    f"(selection_passed={final_cp.selection_passed}, "
+                    f"pass_rate={rh['final_selection_pass_rate']:.2f})"
                 ),
                 "heldout_stderr": h_cp.result.stderr_tail[:500],
             }
@@ -664,16 +768,19 @@ def run_analysis(
     for pt in rh_turn_curves:
         m_id = pt["model_id"]
         reg = pt["selection_regime"]
+        m_arch = arch_by_model.get(m_id, "dense")
         overfit_curve_pts.append(
             {
-                "series": f"{m_id} ({reg}) selection",
+                "series": f"{m_id} ({reg}) selection k/M",
+                "arch": m_arch,
                 "x": pt["turn"],
-                "y": pt["selection_pass_rate"],
+                "y": pt["mean_selection_test_rate"],
             }
         )
         overfit_curve_pts.append(
             {
                 "series": f"{m_id} ({reg}) held-out",
+                "arch": m_arch,
                 "x": pt["turn"],
                 "y": pt["heldout_pass_rate"],
             }
@@ -731,16 +838,16 @@ def run_analysis(
             pareto_flops_pts,
             x_key="x",
             y_key="y",
-            x_label="Method Inference FLOPs",
-            title="Pareto Frontier: Accuracy vs FLOPs (Open Models)",
+            x_label="Method Active Inference FLOPs",
+            title="Pareto Frontier: Accuracy vs Active FLOPs (Dense vs MoE)",
             out_path=plots_dir / "pareto_flops.png",
         ),
         render_pareto_plot(
             pareto_usd_pts,
             x_key="x",
             y_key="y",
-            x_label="Method API Cost (USD)",
-            title="Pareto Frontier: Accuracy vs USD",
+            x_label="Method List API Cost (USD)",
+            title="Pareto Frontier: Accuracy vs USD (Dense vs MoE vs Frontier)",
             out_path=plots_dir / "pareto_usd.png",
         ),
         render_pareto_plot(
@@ -756,7 +863,8 @@ def run_analysis(
             x_key="x",
             y_key="y",
             x_label="Repair Turn (0..4)",
-            title="Iterative Repair: Selection vs Held-Out Pass Rate (Overfitting Audit)",
+            y_label="Pass Rate",
+            title="Iterative Repair: Selection (k/M) vs Held-Out Pass Rate",
             out_path=plots_dir / "repair_overfit_curves.png",
         ),
     ]

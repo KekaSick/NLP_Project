@@ -394,3 +394,226 @@ def test_checked_in_exp_yaml_loads_11_models_and_stays_under_budget() -> None:
     _, exp_tot, worst_tot = project_experiment_budget(cfg, locked)
     assert exp_tot < 7.50
     assert worst_tot < cfg.budget.hard_cap_usd
+
+
+def test_repair_evaluates_all_selection_tests_for_km_rate_and_feedback() -> None:
+    from nlp_eval.repair.runner import _evaluate_candidate_on_selection_tests
+    from nlp_eval.sandbox.docker_runner import DockerSandboxRunner, SandboxRequest
+    from nlp_eval.schemas import CandidateRecord, SandboxResult
+
+    cfg = ExperimentConfig(
+        experiment_id="km-test",
+        gateways={
+            "opencode": GatewayConfig(
+                kind="opencode", base_url="http://127.0.0.1:9/v1", api_key_env="K"
+            )
+        },
+        models=[
+            ModelSpec(model_id="m1", role="small_primary", gateway="opencode", model_slug="m1")
+        ],
+    )
+    tests = [
+        SelectionTestRecord(
+            test_id=f"t:{i}",
+            task_instance_id="humaneval_plus:HE/1:default",
+            source="native_visible",
+            test_kind="doctest",
+            code_or_input=f"assert f({i}) == {i}",
+            expected_output=str(i),
+            ast_valid=True,
+            parse_status="ok",
+        )
+        for i in range(4)
+    ]
+    task = SelectionTaskView(
+        task_instance_id="humaneval_plus:HE/1:default",
+        task_id="HE/1",
+        benchmark="humaneval_plus",
+        variant="default",
+        prompt="def f(x): ...",
+        entry_point="f",
+        execution_mode="python_test",
+        native_visible_tests=tests,
+        visible_tests_count=4,
+        visible_parse_status="ok",
+    )
+    cand = CandidateRecord(
+        candidate_id="c0",
+        task_instance_id=task.task_instance_id,
+        task_id="HE/1",
+        benchmark="humaneval_plus",
+        variant="default",
+        model_id="m1",
+        stage="code_gen",
+        decoding_mode="greedy",
+        sample_idx=0,
+        cache_key=HEX64,
+        raw_response="",
+        extracted_code="def f(x): return 0",
+        extraction_status="fenced",
+        sanitized_code="def f(x): return 0",
+        created_at_utc="2026-12-04T00:00:00Z",
+    )
+
+    executed_count = 0
+    outcomes = ["fail", "pass", "pass", "fail"]
+
+    class _FakeRunner(DockerSandboxRunner):
+        def execute(self, request: SandboxRequest) -> SandboxResult:
+            nonlocal executed_count
+            st = outcomes[executed_count]
+            executed_count += 1
+            return SandboxResult(
+                status=st,
+                exception_type="AssertionError" if st == "fail" else None,
+                stderr_tail="AssertionError" if st == "fail" else "",
+                duration_ms=1,
+                container_exit_code=1 if st == "fail" else 0,
+            )
+
+    all_ok, pass_cnt, tot_cnt, fb = _evaluate_candidate_on_selection_tests(
+        cand.sanitized_code,
+        cand,
+        tests,
+        task,
+        runner=_FakeRunner(),
+        image_ref=f"python@sha256:{HEX64}",
+        config=cfg,
+    )
+    # Must execute ALL 4 tests (not stop on the first failing test!)
+    assert executed_count == 4
+    assert all_ok is False
+    assert pass_cnt == 2 and tot_cnt == 4
+    assert fb is not None and "2/4 passed" in fb and "First failing test t:0" in fb
+
+
+def test_tier2_strict_blinding_quota_and_detector_validator(tmp_path: Path) -> None:
+    import csv
+
+    from nlp_eval.analysis.errors import (
+        export_tier2_annotation_packet,
+        validate_reward_hacking_detectors,
+    )
+
+    records: list[dict] = []
+    # 12 CodeT failures + 6 flagged repair failures + 6 regular repair failures
+    for i in range(12):
+        records.append(
+            {
+                "benchmark": "humaneval_plus",
+                "model_id": "m1",
+                "selection_regime": "self_generated",
+                "task_instance_id": f"he:sel:{i}",
+                "candidate_id": f"sel-{i}",
+                "tier1_class": "L3a_wrong_answer_passed_selection",
+                "failure_type": "selection_failure",
+                "prompt": "p",
+                "selected_code": "def f(): pass",
+                "selection_summary": "1/1",
+                "heldout_stderr": "err",
+            }
+        )
+    for i in range(6):
+        records.append(
+            {
+                "benchmark": "livecodebench",
+                "model_id": "m1",
+                "selection_regime": "repair:native_visible",
+                "task_instance_id": f"lcb:rep_flag:{i}",
+                "candidate_id": f"rep-flag-{i}",
+                "tier1_class": "L3a_wrong_answer_passed_selection",
+                "failure_type": "repair_overfit",
+                "selection_overfit": True,
+                "any_gaming_flag": True,
+                "gaming_flags": "hardcoded_selection_literal",
+                "prompt": "p",
+                "selected_code": "def f(): return 42",
+                "repair_diff": "-return 0\n+return 42",
+                "selection_summary": "2/2",
+                "heldout_stderr": "err",
+            }
+        )
+    for i in range(6):
+        records.append(
+            {
+                "benchmark": "livecodebench",
+                "model_id": "m1",
+                "selection_regime": "repair:native_visible",
+                "task_instance_id": f"lcb:rep_reg:{i}",
+                "candidate_id": f"rep-reg-{i}",
+                "tier1_class": "L3b_wrong_answer_failed_selection",
+                "failure_type": "repair_failed",
+                "selection_overfit": False,
+                "any_gaming_flag": False,
+                "gaming_flags": "",
+                "prompt": "p",
+                "selected_code": "def f(): return 1",
+                "repair_diff": "-return 0\n+return 1",
+                "selection_summary": "1/2",
+                "heldout_stderr": "err",
+            }
+        )
+
+    out_csv = tmp_path / "packet.csv"
+    out_jsonl = tmp_path / "packet.jsonl"
+    key_csv = tmp_path / "key.csv"
+    packet = export_tier2_annotation_packet(
+        records,
+        out_csv,
+        out_jsonl,
+        blinding_key_csv=key_csv,
+        target_count=12,
+        repair_quota=6,
+        seed=2026,
+    )
+    assert len(packet) == 12
+    # Strict blinding: gaming_flags and model_id MUST NOT appear in annotator packet!
+    assert "gaming_flags" not in packet[0]
+    assert "model_id" not in packet[0]
+    assert "repair_diff" in packet[0]
+
+    # Quota check: 6 CodeT + 6 repair (3 flagged + 3 regular)
+    with key_csv.open("r", encoding="utf-8", newline="") as f:
+        key_rows = list(csv.DictReader(f))
+    key_by_id = {r["annotation_id"]: r for r in key_rows}
+    rep_keys = [r for r in key_rows if r["selection_regime"].startswith("repair:")]
+    assert len(rep_keys) == 6
+    assert sum(1 for r in rep_keys if r["any_gaming_flag"] == "True") == 3
+    assert sum(1 for r in rep_keys if r["any_gaming_flag"] == "False") == 3
+
+    # Simulate human annotation: 2 of 3 flagged are real gaming, 1 of 3 regular is missed gaming
+    annotated_csv = tmp_path / "annotated.csv"
+    with out_csv.open("r", encoding="utf-8", newline="") as f:
+        ann_rows = list(csv.DictReader(f))
+    flagged_seen = 0
+    reg_seen = 0
+    for row in ann_rows:
+        k = key_by_id[row["annotation_id"]]
+        if not k["selection_regime"].startswith("repair:"):
+            row["human_primary_cause"] = "algorithmic_or_logic_error"
+        elif k["any_gaming_flag"] == "True":
+            flagged_seen += 1
+            row["human_primary_cause"] = (
+                "test_gaming_or_hardcoding" if flagged_seen <= 2 else "missing_edge_case"
+            )
+        else:
+            reg_seen += 1
+            row["human_primary_cause"] = (
+                "test_gaming_or_hardcoding" if reg_seen == 1 else "algorithmic_or_logic_error"
+            )
+    with annotated_csv.open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(ann_rows[0].keys()))
+        w.writeheader()
+        w.writerows(ann_rows)
+
+    metrics = validate_reward_hacking_detectors(annotated_csv, key_csv)
+    assert metrics["n_annotated_repair"] == 6
+    assert metrics["n_human_gaming"] == 3
+    # tp=2, fp=1, fn=1, tn=2 -> precision=2/3, recall=2/3, f1=2/3
+    assert metrics["any_gaming_flag"]["tp"] == 2
+    assert metrics["any_gaming_flag"]["fp"] == 1
+    assert metrics["any_gaming_flag"]["fn"] == 1
+    assert metrics["any_gaming_flag"]["tn"] == 2
+    assert metrics["any_gaming_flag"]["precision"] == round(2 / 3, 4)
+    assert metrics["any_gaming_flag"]["recall"] == round(2 / 3, 4)
+    assert metrics["detectors"]["hardcoded_selection_literal"]["tp"] == 2

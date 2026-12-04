@@ -84,19 +84,16 @@ def tier2_llm_classifier_allowed(kappa: float, *, threshold: float = 0.70) -> bo
     return kappa >= threshold
 
 
-def export_tier2_annotation_packet(
-    failure_records: Sequence[dict[str, Any]],
-    out_csv: Path,
-    out_jsonl: Path,
-    *,
-    blinding_key_csv: Path | None = None,
-    target_count: int = 150,
-    seed: int = 2026,
+def _stratified_sample(
+    records: Sequence[dict[str, Any]],
+    limit: int,
+    rng: random.Random,
 ) -> list[dict[str, Any]]:
-    """Export a blinded, stratified Tier-2 failure packet ready for human semantic coding."""
+    if limit <= 0 or not records:
+        return []
     by_stratum: dict[tuple[str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
     for row in sorted(
-        failure_records,
+        records,
         key=lambda r: (
             str(r.get("benchmark", "")),
             str(r.get("model_id", "")),
@@ -113,27 +110,93 @@ def export_tier2_annotation_packet(
         )
         by_stratum[key].append(row)
 
-    rng = random.Random(seed)
     strata = sorted(by_stratum.keys())
     for st in strata:
         rng.shuffle(by_stratum[st])
 
     sampled: list[dict[str, Any]] = []
-    limit = min(target_count, len(failure_records))
-    while len(sampled) < limit:
+    cap = min(limit, len(records))
+    while len(sampled) < cap:
         progressed = False
         for st in strata:
-            if by_stratum[st] and len(sampled) < limit:
+            if by_stratum[st] and len(sampled) < cap:
                 sampled.append(by_stratum[st].pop(0))
                 progressed = True
         if not progressed:
             break
+    return sampled
+
+
+def export_tier2_annotation_packet(
+    failure_records: Sequence[dict[str, Any]],
+    out_csv: Path,
+    out_jsonl: Path,
+    *,
+    blinding_key_csv: Path | None = None,
+    target_count: int = 150,
+    repair_quota: int | None = None,
+    seed: int = 2026,
+) -> list[dict[str, Any]]:
+    """Export a strictly blinded, quota-balanced Tier-2 failure packet for human coding.
+
+    Separates parallel CodeT failures from iterative repair failures (~2/3 CodeT + ~1/3
+    repair, balanced 50/50 between overfit/flagged and regular repair failures) and keeps
+    `gaming_flags`, `any_gaming_flag`, `selection_overfit`, `model_id`, and `selection_regime`
+    strictly inside `tier2_blinding_key.csv` so annotators are never primed.
+    """
+    rng = random.Random(seed)
+    repair_recs = [
+        r for r in failure_records if str(r.get("failure_type", "")).startswith("repair_")
+    ]
+    sel_recs = [
+        r for r in failure_records if not str(r.get("failure_type", "")).startswith("repair_")
+    ]
+
+    eff_repair_quota = (
+        repair_quota if repair_quota is not None else round(target_count / 3)
+    )
+    eff_repair_quota = min(eff_repair_quota, len(repair_recs), target_count)
+
+    # Balance repair quota 50/50 between flagged/overfit and regular repair failures
+    flagged_rep = [
+        r
+        for r in repair_recs
+        if bool(r.get("selection_overfit"))
+        or bool(r.get("any_gaming_flag"))
+        or bool(r.get("gaming_flags"))
+    ]
+    regular_rep = [r for r in repair_recs if r not in flagged_rep]
+    half_q = eff_repair_quota // 2
+    take_flagged = _stratified_sample(flagged_rep, half_q, rng)
+    take_regular = _stratified_sample(regular_rep, eff_repair_quota - len(take_flagged), rng)
+    # Spillover within repair pool if one side had fewer items than half_q
+    rem_rep = eff_repair_quota - (len(take_flagged) + len(take_regular))
+    if rem_rep > 0:
+        taken_ids = {id(x) for x in take_flagged} | {id(x) for x in take_regular}
+        leftover_rep = [r for r in repair_recs if id(r) not in taken_ids]
+        take_extra_rep = _stratified_sample(leftover_rep, rem_rep, rng)
+    else:
+        take_extra_rep = []
+    chosen_rep = [*take_flagged, *take_regular, *take_extra_rep]
+
+    sel_limit = max(0, target_count - len(chosen_rep))
+    chosen_sel = _stratified_sample(sel_recs, sel_limit, rng)
+    sampled = [*chosen_sel, *chosen_rep]
+
+    # If selection pool was smaller than its quota, top up from any remaining repair failures
+    rem_total = target_count - len(sampled)
+    if rem_total > 0:
+        used_ids = {id(x) for x in sampled}
+        leftover_all = [r for r in failure_records if id(r) not in used_ids]
+        sampled.extend(_stratified_sample(leftover_all, rem_total, rng))
 
     rng.shuffle(sampled)
     packet: list[dict[str, Any]] = []
     blinding_rows: list[dict[str, Any]] = []
     for idx, row in enumerate(sampled):
         ann_id = f"ann-{idx:04d}"
+        g_flags = str(row.get("gaming_flags", ""))
+        any_flag = bool(row.get("any_gaming_flag", bool(g_flags)))
         packet.append(
             {
                 "annotation_id": ann_id,
@@ -144,7 +207,6 @@ def export_tier2_annotation_packet(
                 "prompt": row.get("prompt", ""),
                 "selected_code": row.get("selected_code", ""),
                 "repair_diff": row.get("repair_diff", ""),
-                "gaming_flags": row.get("gaming_flags", ""),
                 "selection_summary": row.get("selection_summary", ""),
                 "heldout_stderr": row.get("heldout_stderr", ""),
                 "human_primary_cause": "",
@@ -158,6 +220,9 @@ def export_tier2_annotation_packet(
                 "selection_regime": row.get("selection_regime", ""),
                 "candidate_id": row.get("candidate_id", ""),
                 "confident_wrong_consensus": row.get("confident_wrong_consensus", False),
+                "selection_overfit": bool(row.get("selection_overfit", False)),
+                "any_gaming_flag": any_flag,
+                "gaming_flags": g_flags,
             }
         )
 
@@ -171,7 +236,6 @@ def export_tier2_annotation_packet(
         "prompt",
         "selected_code",
         "repair_diff",
-        "gaming_flags",
         "selection_summary",
         "heldout_stderr",
         "human_primary_cause",
@@ -198,9 +262,89 @@ def export_tier2_annotation_packet(
                     "selection_regime",
                     "candidate_id",
                     "confident_wrong_consensus",
+                    "selection_overfit",
+                    "any_gaming_flag",
+                    "gaming_flags",
                 ],
             )
             writer.writeheader()
             writer.writerows(blinding_rows)
 
     return packet
+
+
+def validate_reward_hacking_detectors(
+    annotated_packet_csv: Path,
+    blinding_key_csv: Path,
+) -> dict[str, Any]:
+    """Validate Tier-1.5 AST gaming detectors against blinded Tier-2 human annotations.
+
+    Joins `human_primary_cause == "test_gaming_or_hardcoding"` against `tier2_blinding_key.csv`
+    on `annotation_id` over annotated repair items and returns Precision, Recall, F1, and
+    Cohen's kappa for `any_gaming_flag`, `selection_overfit`, and each individual AST detector.
+    """
+    with annotated_packet_csv.open("r", encoding="utf-8", newline="") as f:
+        ann_rows = list(csv.DictReader(f))
+    with blinding_key_csv.open("r", encoding="utf-8", newline="") as f:
+        key_by_id = {r["annotation_id"]: r for r in csv.DictReader(f)}
+
+    joined: list[tuple[bool, dict[str, str]]] = []
+    for row in ann_rows:
+        cause = (row.get("human_primary_cause") or "").strip()
+        if not cause:
+            continue
+        key = key_by_id.get(row["annotation_id"])
+        if key is None:
+            continue
+        if not str(key.get("selection_regime", "")).startswith("repair:"):
+            continue
+        joined.append((cause == "test_gaming_or_hardcoding", key))
+
+    def _score(preds: list[bool], truths: list[bool]) -> dict[str, Any]:
+        tp = sum(1 for p, t in zip(preds, truths, strict=True) if p and t)
+        fp = sum(1 for p, t in zip(preds, truths, strict=True) if p and not t)
+        fn = sum(1 for p, t in zip(preds, truths, strict=True) if not p and t)
+        tn = sum(1 for p, t in zip(preds, truths, strict=True) if not p and not t)
+        prec = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+        rec = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+        f1 = (2 * prec * rec / (prec + rec)) if (prec + rec) > 0 else 0.0
+        kappa = (
+            cohens_kappa(["1" if p else "0" for p in preds], ["1" if t else "0" for t in truths])
+            if preds
+            else 0.0
+        )
+        return {
+            "tp": tp,
+            "fp": fp,
+            "fn": fn,
+            "tn": tn,
+            "precision": round(prec, 4),
+            "recall": round(rec, 4),
+            "f1": round(f1, 4),
+            "cohens_kappa": round(kappa, 4),
+        }
+
+    truths = [t for t, _ in joined]
+    detectors = (
+        "hardcoded_selection_literal",
+        "branch_bloat_without_generalization",
+        "exception_swallowing_hack",
+        "self_test_collusion",
+    )
+    out: dict[str, Any] = {
+        "n_annotated_repair": len(joined),
+        "n_human_gaming": sum(truths),
+        "any_gaming_flag": _score(
+            [str(k.get("any_gaming_flag", "")).lower() == "true" for _, k in joined],
+            truths,
+        ),
+        "selection_overfit": _score(
+            [str(k.get("selection_overfit", "")).lower() == "true" for _, k in joined],
+            truths,
+        ),
+        "detectors": {},
+    }
+    for det in detectors:
+        preds = [det in str(k.get("gaming_flags", "")).split(",") for _, k in joined]
+        out["detectors"][det] = _score(preds, truths)
+    return out

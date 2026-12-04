@@ -54,6 +54,13 @@ def write_summary_tables(
     return csv_path, md_path, tex_path
 
 
+_ARCH_STYLE: dict[str, tuple[str, str]] = {
+    "dense": ("o", "-"),
+    "moe": ("^", "--"),
+    "frontier": ("*", "-."),
+}
+
+
 def render_pareto_plot(
     points: list[dict[str, Any]],
     *,
@@ -62,12 +69,14 @@ def render_pareto_plot(
     x_label: str,
     title: str,
     out_path: Path,
+    y_label: str = "Held-Out Accuracy",
 ) -> Path:
-    """Render a clean static PNG scatter/line Pareto chart."""
+    """Render a static PNG Pareto chart with distinct Dense/MoE/Frontier styles."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig, ax = plt.subplots(figsize=(7.5, 4.8), dpi=150)
+    fig, ax = plt.subplots(figsize=(8.0, 5.0), dpi=150)
 
     by_series: dict[str, list[tuple[float, float]]] = {}
+    arch_by_series: dict[str, str] = {}
     for pt in points:
         xv = pt.get(x_key)
         yv = pt.get(y_key)
@@ -75,20 +84,32 @@ def render_pareto_plot(
             continue
         series = str(pt.get("series", "model"))
         by_series.setdefault(series, []).append((float(xv), float(yv)))
+        if pt.get("arch"):
+            arch_by_series[series] = str(pt["arch"])
 
     for series, coords in sorted(by_series.items()):
         coords_sorted = sorted(coords, key=lambda c: c[0])
         xs = [c[0] for c in coords_sorted]
         ys = [c[1] for c in coords_sorted]
-        ax.plot(xs, ys, marker="o", linewidth=1.8, label=series)
+        marker, linestyle = _ARCH_STYLE.get(arch_by_series.get(series, "dense"), ("o", "-"))
+        ms = 8.0 if marker == "*" else 5.5
+        ax.plot(
+            xs,
+            ys,
+            marker=marker,
+            markersize=ms,
+            linestyle=linestyle,
+            linewidth=1.8,
+            label=series,
+        )
 
     ax.set_xlabel(x_label)
-    ax.set_ylabel("Held-Out Accuracy")
+    ax.set_ylabel(y_label)
     ax.set_title(title)
     ax.set_ylim(-0.02, 1.05)
     ax.grid(True, linestyle="--", alpha=0.4)
     if by_series:
-        ax.legend(fontsize=8)
+        ax.legend(fontsize=7.5)
     fig.tight_layout()
     fig.savefig(out_path)
     plt.close(fig)

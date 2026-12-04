@@ -196,6 +196,9 @@ class RepairCheckpoint(StrictModel):
     code: str
     cache_key: str = Field(pattern=r"^[0-9a-f]{64}$")
     selection_passed: bool
+    selection_pass_count: int = Field(default=0, ge=0)
+    selection_total_count: int = Field(default=0, ge=0)
+    selection_pass_rate: float = Field(default=0.0, ge=0.0, le=1.0)
     feedback_excerpt: str | None = None
     feedback_tokens: int = Field(default=0, ge=0)
 

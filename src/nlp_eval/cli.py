@@ -1,9 +1,15 @@
 """CLI entry point for the nlp-eval pipeline."""
 
+import asyncio
 from pathlib import Path
 from typing import Annotated, Literal
 
 import typer
+
+from nlp_eval.config import load_experiment_config
+from nlp_eval.datasets.prepare import prepare_datasets_from_fixtures
+from nlp_eval.gateways.budget import BudgetExceededError
+from nlp_eval.gateways.preflight import run_preflight
 
 app = typer.Typer(
     name="nlp-eval",
@@ -31,13 +37,63 @@ def _not_implemented(stage: str, config: Path) -> None:
 @app.command("preflight")
 def preflight(config: ConfigOption) -> None:
     """Verify live gateway catalogs, thinking compliance probes, and budget cap."""
-    _not_implemented("preflight", config)
+    exp_cfg = load_experiment_config(config)
+    try:
+        report = asyncio.run(run_preflight(exp_cfg))
+    except BudgetExceededError as exc:
+        typer.echo(f"Preflight budget check failed: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    except Exception as exc:
+        typer.echo(f"Preflight failed: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    typer.echo(f"Locked {len(report.models_lock.models)} models -> {report.lock_path}")
+    for item in report.line_items:
+        typer.echo(
+            f"  - {item.label}: expected=${item.expected_usd:.2f}, "
+            f"worst_case=${item.worst_case_usd:.2f}"
+        )
+    typer.echo(
+        f"Total: expected=${report.expected_total_usd:.2f}, "
+        f"worst_case=${report.worst_case_total_usd:.2f}, "
+        f"hard_cap=${report.hard_cap_usd:.2f}"
+    )
 
 
 @app.command("prepare-datasets")
-def prepare_datasets(config: ConfigOption) -> None:
+def prepare_datasets(
+    config: ConfigOption,
+    fixtures_dir: Annotated[
+        Path | None,
+        typer.Option(
+            "--fixtures-dir",
+            help="Optional local JSONL fixtures directory for offline/dry-run preparation.",
+        ),
+    ] = None,
+) -> None:
     """Download pinned benchmarks, build stratified manifests, and parse visible tests."""
-    _not_implemented("prepare-datasets", config)
+    exp_cfg = load_experiment_config(config)
+    if fixtures_dir is None:
+        typer.echo(
+            "Live HuggingFace/EvalPlus download requires --fixtures-dir or live dataset setup "
+            "(Ticket #11).",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    try:
+        report = prepare_datasets_from_fixtures(exp_cfg, fixtures_dir)
+    except Exception as exc:
+        typer.echo(f"Dataset preparation failed: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    typer.echo(
+        f"Prepared {report.total_task_instances} Task Instances -> {report.lock_path}"
+    )
+    for b in report.datasets_lock.benchmarks:
+        typer.echo(
+            f"  - {b.benchmark}: {b.task_instance_count} instances, "
+            f"visible_coverage={b.visible_tests_coverage:.1%}"
+        )
 
 
 @app.command("generate")

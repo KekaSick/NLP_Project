@@ -20,6 +20,13 @@ Before running or responding to a sanity check, or handling runtime model
 selection, read `docs/agents/antigravity.md` for the review scope, response and
 cadence rules, runtime configuration, and authorization limits.
 
+## Experiment execution
+
+Full-scale experiments are on hold until the methodology discussion is complete,
+pipeline robustness is validated, and the user explicitly authorizes launch.
+A budget increase sets a spending ceiling; it does not authorize a full run.
+Continue discussion, cost estimates, and local fixture-based checks while on hold.
+
 ## Agent skills
 
 ### Issue tracker

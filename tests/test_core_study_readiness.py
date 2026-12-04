@@ -1,0 +1,683 @@
+"""Regression tests verifying the $30-target / $50-ceiling Core-300 readiness checklist."""
+
+import json
+import threading
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from nlp_eval.analysis.errors import classify_tier1_error
+from nlp_eval.analysis.metrics import exact_mcnemar_test, holm_bonferroni_adjust
+from nlp_eval.cache_key import CacheKeyInput, build_cache_key
+from nlp_eval.cli import app
+from nlp_eval.config import load_experiment_config
+from nlp_eval.datasets.selection import SelectionTaskView
+from nlp_eval.gateways.adapter import GatewayRequest, build_chat_payload
+from nlp_eval.gateways.budget import AtomicBudgetLedger, load_prior_cash_spend_usd
+from nlp_eval.gateways.preflight import project_experiment_budget
+from nlp_eval.schemas import (
+    CandidateRecord,
+    CostRecord,
+    HeldOutResultRecord,
+    LockedModelEntry,
+    ModelsLock,
+    SandboxResult,
+)
+from nlp_eval.storage import append_jsonl, read_json, read_jsonl
+
+
+def test_replicate_idx_changes_cache_key() -> None:
+    base = CacheKeyInput(
+        gateway="openrouter",
+        model_slug="qwen/qwen3.5-9b",
+        endpoint_pin="deepinfra/bf16/flex",
+        quantization_pin="bf16",
+        stage="code_gen:sampled",
+        messages=[{"role": "user", "content": "def f(x): ..."}],
+        temperature=0.7,
+        top_p=0.95,
+        max_tokens=2048,
+        reasoning_config={"enabled": False},
+        sample_idx=0,
+        replicate_idx=0,
+    )
+    rep1 = CacheKeyInput(
+        gateway=base.gateway,
+        model_slug=base.model_slug,
+        endpoint_pin=base.endpoint_pin,
+        quantization_pin=base.quantization_pin,
+        stage=base.stage,
+        messages=base.messages,
+        temperature=base.temperature,
+        top_p=base.top_p,
+        max_tokens=base.max_tokens,
+        reasoning_config=base.reasoning_config,
+        sample_idx=0,
+        replicate_idx=1,
+    )
+    assert build_cache_key(base) != build_cache_key(rep1)
+
+
+def test_build_chat_payload_omits_unsupported_params_and_preserves_native_reasoning() -> None:
+    frontier = LockedModelEntry(
+        model_id="gpt-6.1-sol",
+        role="large_frontier",
+        architecture_type="frontier",
+        gateway="openrouter",
+        model_slug="openai/gpt-6.1-sol",
+        endpoint_pin="openai/flex",
+        quantization_pin="unknown",
+        supports_reasoning_param=True,
+        supports_temperature=False,
+        supports_top_p=False,
+        reasoning_mode="native",
+        reasoning_effort="medium",
+        max_output_tokens=12288,
+        input_usd_per_1m=1.0,
+        output_usd_per_1m=5.0,
+        thinking_compliance="not_applicable",
+    )
+    payload = build_chat_payload(
+        GatewayRequest(
+            model=frontier,
+            stage="code_gen",
+            messages=[{"role": "user", "content": "def solve(): pass"}],
+            temperature=0.0,
+            top_p=1.0,
+            max_tokens=12288,
+            max_input_tokens=1800,
+            reasoning_enabled=True,
+            sample_idx=0,
+        )
+    )
+    assert "temperature" not in payload
+    assert "top_p" not in payload
+    assert payload["max_tokens"] == 12288
+    assert payload["reasoning"] == {"effort": "medium"}
+    assert "quantizations" not in payload["provider"]
+
+
+def test_completion_boundary_outcomes_separated_from_l1_syntax() -> None:
+    def _cand(comp_status: str, finish_reason: str = "stop") -> CandidateRecord:
+        return CandidateRecord(
+            candidate_id="m::t::greedy::0",
+            task_instance_id="t",
+            task_id="t0",
+            benchmark="humaneval_plus",
+            variant="default",
+            model_id="m",
+            stage="code_gen",
+            decoding_mode="greedy",
+            sample_idx=0,
+            cache_key="a" * 64,
+            raw_response="",
+            extracted_code="",
+            extraction_status="empty",
+            sanitized_code="",
+            sanitizer_applied=False,
+            finish_reason=finish_reason,  # type: ignore[arg-type]
+            completion_status=comp_status,  # type: ignore[arg-type]
+            created_at_utc=datetime.now(UTC),
+        )
+
+    held_fail = HeldOutResultRecord(
+        target_kind="candidate",
+        target_id="m::t::greedy::0",
+        task_instance_id="t",
+        task_id="t0",
+        benchmark="humaneval_plus",
+        model_id="m",
+        passed=False,
+        result=SandboxResult(
+            status="fail",
+            exception_type="SyntaxError",
+            stderr_tail="",
+            duration_ms=10,
+            container_exit_code=1,
+        ),
+        image_digest="python@sha256:" + "0" * 64,
+    )
+    assert classify_tier1_error(_cand("policy_refusal", "refusal"), held_fail) == "policy_refusal"
+    assert (
+        classify_tier1_error(_cand("truncated_completion", "length"), held_fail)
+        == "truncated_completion"
+    )
+    assert classify_tier1_error(_cand("empty_completion", "stop"), held_fail) == "empty_completion"
+    assert classify_tier1_error(_cand("ok", "stop"), held_fail) == "L1_syntax_or_format"
+
+
+def test_atomic_budget_ledger_excludes_subscription_quota_and_reconciles_prior_ledgers(
+    tmp_path: Path,
+) -> None:
+    prior_ledger = tmp_path / "prior.jsonl"
+    curr_ledger = tmp_path / "curr.jsonl"
+    now = datetime.now(UTC)
+
+    # Cash-billed OpenRouter call ($0.25)
+    append_jsonl(
+        prior_ledger,
+        CostRecord(
+            request_id="req-cash",
+            cache_key="1" * 64,
+            model_id="qwen3.5-9b",
+            gateway="openrouter",
+            billing_mode="per_token",
+            stage="code_gen",
+            prompt_tokens=100,
+            completion_tokens=100,
+            snapshot_usd=0.25,
+            gateway_reported_usd=0.25,
+            latency_ms=100,
+            timestamp_utc=now,
+        ),
+    )
+    # Subscription-quota OpenCode Go call with list USD ($1.50) — must count as $0 cash!
+    append_jsonl(
+        prior_ledger,
+        CostRecord(
+            request_id="req-quota",
+            cache_key="2" * 64,
+            model_id="qwen4-max",
+            gateway="opencode",
+            billing_mode="subscription_quota",
+            stage="code_gen",
+            prompt_tokens=1000,
+            completion_tokens=1000,
+            snapshot_usd=1.50,
+            gateway_reported_usd=None,
+            latency_ms=100,
+            timestamp_utc=now,
+        ),
+    )
+    # Current ledger cash call ($0.50)
+    append_jsonl(
+        curr_ledger,
+        CostRecord(
+            request_id="req-curr",
+            cache_key="3" * 64,
+            model_id="gpt-6.1-sol",
+            gateway="openrouter",
+            billing_mode="per_token",
+            stage="code_gen",
+            prompt_tokens=100,
+            completion_tokens=100,
+            snapshot_usd=0.50,
+            gateway_reported_usd=0.50,
+            latency_ms=100,
+            timestamp_utc=now,
+        ),
+    )
+
+    assert load_prior_cash_spend_usd([prior_ledger, prior_ledger, curr_ledger]) == pytest.approx(
+        0.75
+    )
+    ledger = AtomicBudgetLedger(
+        hard_cap_usd=30.0,
+        ledger_path=curr_ledger,
+        prior_ledger_paths=[prior_ledger],
+    )
+    assert ledger.spent_usd == pytest.approx(0.75)
+
+
+def test_exact_mcnemar_and_holm_bonferroni() -> None:
+    # Equal discordant pairs -> p = 1.0
+    assert exact_mcnemar_test(10, 10) == pytest.approx(1.0)
+    # 0 discordant -> p = 1.0
+    assert exact_mcnemar_test(0, 0) == pytest.approx(1.0)
+    # 10 vs 0 -> 2 * (0.5 ** 10) = 2 / 1024
+    assert exact_mcnemar_test(10, 0) == pytest.approx(2.0 / 1024.0)
+    # Holm adjustment for m=2
+    adj = holm_bonferroni_adjust([0.01, 0.04])
+    assert adj == pytest.approx([0.02, 0.04])
+
+
+@pytest.fixture()
+def native_frontier_gateway() -> Iterator[tuple[str, list[dict[str, Any]]]]:
+    requests_log: list[dict[str, Any]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:
+            if self.path.endswith("/models"):
+                body = {
+                    "data": [
+                        {
+                            "id": "qwen/qwen3.5-9b",
+                            "pricing": {"prompt": "0.00000008", "completion": "0.00000012"},
+                        },
+                        {
+                            "id": "openai/gpt-6.1-sol",
+                            "pricing": {"prompt": "0.000002", "completion": "0.000010"},
+                        },
+                    ]
+                }
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(body).encode("utf-8"))
+                return
+            if self.path.endswith("/models/openai/gpt-6.1-sol/endpoints"):
+                body = {
+                    "data": {
+                        "endpoints": [
+                            {
+                                "tag": "openai/flex",
+                                "pricing": {"prompt": "0.000001", "completion": "0.000005"},
+                                "supported_parameters": ["max_tokens", "reasoning"],
+                            }
+                        ]
+                    }
+                }
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(body).encode("utf-8"))
+                return
+            if self.path.endswith("/models/qwen/qwen3.5-9b/endpoints"):
+                body = {
+                    "data": {
+                        "endpoints": [
+                            {
+                                "tag": "deepinfra/bf16/flex",
+                                "pricing": {"prompt": "0.00000008", "completion": "0.00000012"},
+                                "supported_parameters": [
+                                    "max_tokens",
+                                    "temperature",
+                                    "top_p",
+                                    "reasoning",
+                                ],
+                            }
+                        ]
+                    }
+                }
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(body).encode("utf-8"))
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            requests_log.append(payload)
+            is_frontier = payload["model"] == "openai/gpt-6.1-sol"
+            usage = {
+                "prompt_tokens": 50,
+                "completion_tokens": 120 if is_frontier else 40,
+                "completion_tokens_details": {"reasoning_tokens": 80 if is_frontier else 0},
+                "cost": 0.00065 if is_frontier else 0.00001,
+            }
+            resp = {
+                "id": f"req-{len(requests_log)}",
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "role": "assistant",
+                            "content": "def is_prime(n): return n > 1",
+                        },
+                    }
+                ],
+                "usage": usage,
+            }
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(resp).encode("utf-8"))
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{port}/v1", requests_log
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_preflight_supports_native_frontier_and_reconciles_prior_cash_spend(
+    native_frontier_gateway: tuple[str, list[dict[str, Any]]],
+    tmp_path: Path,
+) -> None:
+    base_url, reqs = native_frontier_gateway
+    prior_ledger = tmp_path / "prior_ledger.jsonl"
+    append_jsonl(
+        prior_ledger,
+        CostRecord(
+            request_id="old-pilot",
+            cache_key="9" * 64,
+            model_id="qwen3.5-9b",
+            gateway="openrouter",
+            billing_mode="per_token",
+            stage="code_gen",
+            prompt_tokens=100,
+            completion_tokens=100,
+            snapshot_usd=2.0,
+            gateway_reported_usd=2.0,
+            latency_ms=50,
+            timestamp_utc=datetime.now(UTC),
+        ),
+    )
+    cfg_path = tmp_path / "core.yaml"
+    cfg_path.write_text(
+        f"""
+experiment_id: core-native-test
+runs_dir: {(tmp_path / "runs").as_posix()}
+budget:
+  hard_cap_usd: 30.0
+  prior_spend_ledger_paths:
+    - {prior_ledger.as_posix()}
+  max_input_tokens_code_gen: 1800
+  max_output_tokens: 2048
+gateways:
+  openrouter:
+    kind: openrouter
+    base_url: {base_url}
+    api_key_env: OR_KEY
+models:
+  - model_id: qwen3.5-9b
+    role: small_primary
+    architecture_type: dense
+    gateway: openrouter
+    model_slug: qwen/qwen3.5-9b
+    endpoint_pin: deepinfra/bf16/flex
+    quantization_pin: bf16
+    reasoning_mode: none
+    max_output_tokens: 2048
+    enable_repair_ablation: false
+  - model_id: gpt-6.1-sol
+    role: large_frontier
+    architecture_type: frontier
+    gateway: openrouter
+    model_slug: openai/gpt-6.1-sol
+    endpoint_pin: openai/flex
+    quantization_pin: unknown
+    reasoning_mode: native
+    reasoning_effort: medium
+    max_output_tokens: 12288
+benchmarks:
+  humaneval_plus_count: 100
+  bigcodebench_hard_paired_tasks: 100
+  bigcodebench_hard_variants:
+    - complete
+  livecodebench_per_difficulty: 34
+  livecodebench_difficulty_counts:
+    easy: 33
+    medium: 34
+    hard: 33
+""",
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    res = runner.invoke(app, ["preflight", "--config", str(cfg_path)])
+    assert res.exit_code == 0, res.output
+    assert "Prior reconciled cash spend" in res.output
+
+    lock = read_json(tmp_path / "runs" / "core-native-test" / "models.lock.json", ModelsLock)
+    by_id = {m.model_id: m for m in lock.models}
+    assert by_id["gpt-6.1-sol"].thinking_compliance == "not_applicable"
+    assert by_id["gpt-6.1-sol"].supports_temperature is False
+    assert by_id["gpt-6.1-sol"].supports_top_p is False
+    assert by_id["gpt-6.1-sol"].input_usd_per_1m == pytest.approx(1.0)
+    assert by_id["gpt-6.1-sol"].output_usd_per_1m == pytest.approx(5.0)
+    assert by_id["qwen3.5-9b"].thinking_compliance == "verified"
+    assert by_id["qwen3.5-9b"].enable_repair_ablation is False
+
+    # Frontier probe omitted temperature/top_p and sent reasoning.effort="medium"
+    frontier_req = [r for r in reqs if r["model"] == "openai/gpt-6.1-sol"][0]
+    assert "temperature" not in frontier_req
+    assert "top_p" not in frontier_req
+    assert frontier_req["reasoning"] == {"effort": "medium"}
+
+
+def test_disjoint_dev24_and_core300_configs_validate_and_project_under_30_usd() -> None:
+    dev_cfg = load_experiment_config(Path("configs/exp_dev_24.yaml"))
+    core_cfg = load_experiment_config(Path("configs/exp_core_300.yaml"))
+    assert dev_cfg.budget.hard_cap_usd == 30.0
+    assert core_cfg.budget.hard_cap_usd == 30.0
+
+    # Project Core-300 + Dev-24 at verified 2026-12-04 OpenRouter rates
+    locked = [
+        LockedModelEntry(
+            model_id="qwen3.5-9b",
+            role="small_primary",
+            architecture_type="dense",
+            gateway="openrouter",
+            model_slug="qwen/qwen3.5-9b",
+            endpoint_pin="deepinfra/bf16/flex",
+            quantization_pin="bf16",
+            reasoning_mode="none",
+            max_output_tokens=2048,
+            pool_size=16,
+            enable_repair_ablation=False,
+            input_usd_per_1m=0.08,
+            output_usd_per_1m=0.12,
+            thinking_compliance="verified",
+        ),
+        LockedModelEntry(
+            model_id="nemotron-3.5-lightning",
+            role="small_secondary",
+            architecture_type="moe",
+            gateway="openrouter",
+            model_slug="nvidia/nemotron-3.5-lightning",
+            endpoint_pin="darkbloom/int4",
+            quantization_pin="int4",
+            reasoning_mode="none",
+            max_output_tokens=2048,
+            pool_size=16,
+            enable_repair_ablation=False,
+            input_usd_per_1m=0.02,
+            output_usd_per_1m=0.096,
+            thinking_compliance="verified",
+        ),
+        LockedModelEntry(
+            model_id="gpt-6.1-sol",
+            role="large_frontier",
+            architecture_type="frontier",
+            gateway="openrouter",
+            model_slug="openai/gpt-6.1-sol",
+            endpoint_pin="openai/flex",
+            quantization_pin="unknown",
+            reasoning_mode="native",
+            reasoning_effort="medium",
+            max_output_tokens=12288,
+            supports_temperature=False,
+            supports_top_p=False,
+            enable_repair_ablation=False,
+            input_usd_per_1m=1.00,
+            output_usd_per_1m=5.00,
+            thinking_compliance="not_applicable",
+        ),
+    ]
+    _, dev_exp, dev_wc = project_experiment_budget(dev_cfg, locked, prior_cash_usd=0.25354573)
+    _, core_exp, core_wc = project_experiment_budget(core_cfg, locked, prior_cash_usd=dev_wc)
+    assert dev_wc < 2.60
+    assert core_exp < 16.0
+    assert core_wc < 30.0
+
+
+def test_exclude_task_ids_and_exclude_manifest_paths_enforce_disjoint_splits(
+    tmp_path: Path,
+) -> None:
+    fixtures = tmp_path / "fixtures"
+    fixtures.mkdir()
+    (fixtures / "humaneval_plus.jsonl").write_text(
+        "\n".join(
+            json.dumps(
+                {
+                    "task_id": f"HumanEval/{i}",
+                    "entry_point": "f",
+                    "prompt": f'def f(x):\n    """\n    >>> f({i})\n    {i}\n    """\n',
+                    "base_input": [[i]],
+                    "plus_input": [[i]],
+                    "canonical_solution": "    return x\n",
+                }
+            )
+            for i in range(6)
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (fixtures / "bigcodebench_hard.jsonl").write_text(
+        "\n".join(
+            json.dumps(
+                {
+                    "task_id": f"BigCodeBench/{i}",
+                    "entry_point": "task_func",
+                    "libs": "['os']",
+                    "instruct_prompt": f"Return {i}.",
+                    "complete_prompt": (
+                        'def task_func(x):\n    """\n    >>> task_func(1)\n    1\n    """\n'
+                    ),
+                    "code_prompt": "def task_func(x):\n",
+                    "test": "assert True",
+                }
+            )
+            for i in range(6)
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (fixtures / "livecodebench.jsonl").write_text(
+        "\n".join(
+            json.dumps(
+                {
+                    "question_id": f"{diff}_{i}",
+                    "contest_date": f"2025-04-0{i + 1}",
+                    "platform": "codeforces",
+                    "difficulty": diff,
+                    "question_content": f"Solve {diff}_{i}",
+                    "starter_code": "",
+                    "metadata": "{}",
+                    "public_test_cases": json.dumps([{"input": "1\n", "output": "1\n"}]),
+                    "private_test_cases": json.dumps([{"input": "2\n", "output": "2\n"}]),
+                }
+            )
+            for diff in ("easy", "medium", "hard")
+            for i in range(4)
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    runs_dir = tmp_path / "runs"
+    dev_cfg = tmp_path / "dev.yaml"
+    dev_cfg.write_text(
+        f"""
+experiment_id: split-dev
+runs_dir: {runs_dir.as_posix()}
+gateways:
+  openrouter:
+    kind: openrouter
+    base_url: http://127.0.0.1:9/v1
+    api_key_env: K
+models:
+  - model_id: m1
+    role: small_primary
+    gateway: openrouter
+    model_slug: m1
+    endpoint_pin: ep
+    quantization_pin: fp8
+benchmarks:
+  humaneval_plus_count: 2
+  bigcodebench_hard_paired_tasks: 2
+  bigcodebench_hard_variants:
+    - complete
+  livecodebench_per_difficulty: 1
+  livecodebench_difficulty_counts:
+    easy: 1
+    medium: 1
+    hard: 1
+  exclude_task_ids:
+    - HumanEval/0
+    - BigCodeBench/0
+    - easy_3
+""",
+        encoding="utf-8",
+    )
+    core_cfg = tmp_path / "core.yaml"
+    core_cfg.write_text(
+        f"""
+experiment_id: split-core
+runs_dir: {runs_dir.as_posix()}
+gateways:
+  openrouter:
+    kind: openrouter
+    base_url: http://127.0.0.1:9/v1
+    api_key_env: K
+models:
+  - model_id: m1
+    role: small_primary
+    gateway: openrouter
+    model_slug: m1
+    endpoint_pin: ep
+    quantization_pin: fp8
+benchmarks:
+  humaneval_plus_count: 3
+  bigcodebench_hard_paired_tasks: 3
+  bigcodebench_hard_variants:
+    - complete
+  livecodebench_per_difficulty: 2
+  livecodebench_difficulty_counts:
+    easy: 2
+    medium: 2
+    hard: 2
+  exclude_task_ids:
+    - HumanEval/0
+    - BigCodeBench/0
+    - easy_3
+  exclude_manifest_paths:
+    - {(runs_dir / "split-dev" / "selection_tasks.jsonl").as_posix()}
+""",
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    r1 = runner.invoke(
+        app, ["prepare-datasets", "--config", str(dev_cfg), "--fixtures-dir", str(fixtures)]
+    )
+    assert r1.exit_code == 0, r1.output
+    r2 = runner.invoke(
+        app, ["prepare-datasets", "--config", str(core_cfg), "--fixtures-dir", str(fixtures)]
+    )
+    assert r2.exit_code == 0, r2.output
+
+    dev_views = read_jsonl(runs_dir / "split-dev" / "selection_tasks.jsonl", SelectionTaskView)
+    core_views = read_jsonl(runs_dir / "split-core" / "selection_tasks.jsonl", SelectionTaskView)
+    dev_ids = {v.task_id for v in dev_views}
+    core_ids = {v.task_id for v in core_views}
+
+    assert len(dev_views) == 7  # 2 HE + 2 BCB complete + 3 LCB
+    assert len(core_views) == 12  # 3 HE + 3 BCB complete + 6 LCB
+    assert all(v.variant == "complete" for v in dev_views if v.benchmark == "bigcodebench_hard")
+    assert all(v.variant == "complete" for v in core_views if v.benchmark == "bigcodebench_hard")
+    assert {"HumanEval/0", "BigCodeBench/0", "easy_3"}.isdisjoint(dev_ids | core_ids)
+    assert dev_ids.isdisjoint(core_ids)
+
+
+def test_cli_exposes_concurrency_and_compact_select_options() -> None:
+    runner = CliRunner()
+    gen_help = runner.invoke(app, ["generate", "--help"])
+    assert gen_help.exit_code == 0
+    assert "--max-concurrency" in gen_help.output
+
+    tests_help = runner.invoke(app, ["generate-tests", "--help"])
+    assert tests_help.exit_code == 0
+    assert "--max-concurrency" in tests_help.output
+
+    sel_help = runner.invoke(app, ["select", "--help"])
+    assert sel_help.exit_code == 0
+    assert "--budgets" in sel_help.output
+    assert "--subsamples" in sel_help.output
+

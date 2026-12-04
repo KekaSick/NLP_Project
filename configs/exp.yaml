@@ -1,9 +1,14 @@
-# Final 2026 Experiment Configuration: "What Small Coding Models Can and Cannot Do"
-# 11-model Dense vs. MoE cost-efficiency ladder + Iterative Mutation Reward-Hacking Audit.
-# Live OpenRouter /endpoints and OpenCode Go /inference/go/v1/models verified on 2026-12-04.
-# OpenRouter cash projection (464 tasks + 20% reserve): ~$6.47 expected / ~$15.70 worst-case.
+# Experiment Configuration: "What Small Coding Models Can and Cannot Do"
+# NOTE: Runtime model lineup and token limits below remain the legacy 11-model Dense/MoE + repair
+# configuration (unchanged pending user approval of the focused $50 core study).
+# Proposed focused $50 core study spec (2 small models + 1 native frontier ref, 300 final + 24 dev,
+# R=1, no repair/thinking ablations) is documented in docs/specs/core-study-50-usd.md and
+# docs/research/core-study-50-usd-budget.json (DRAFT/PROPOSED; full run and paid probes ON HOLD).
+# Legacy 11-model projection via project_experiment_budget() (464 instances + 20% contingency):
+#   ~$7.38 expected / ~$23.74 max-token base-call projection (+ $0.2535 already spent).
+#   A flat 20% contingency is not a strict bound for all charged retries; completion within cap is not guaranteed.
 # OpenCode Go models run on subscription quota ($0 cash; official list USD logged for Pareto plots).
-# 15-task paid pilot projection (--subset pilot): ~$0.20-$0.25 expected (< $0.55 worst-case).
+# 15-task paid pilot projection (--subset pilot): ~$0.20-$0.25 expected (< $0.55 base-call max).
 
 experiment_id: exp-main-2026
 seed: 2026
@@ -11,7 +16,10 @@ runs_dir: runs
 subset_mode: pilot
 
 budget:
-  hard_cap_usd: 28.0
+  # Global cash hard cap in USD across the entire experiment (agreed $50.00 max cash budget,
+  # including existing $0.25354573 pilot/preflight spend in runs/exp-main-2026/cost_ledger.jsonl;
+  # enforced by AtomicBudgetLedger). Ceiling only, NOT launch approval.
+  hard_cap_usd: 50.0
   # Raised from 1200 to 1800 after empirical audit of real LiveCodeBench release_v6 prompts.
   max_input_tokens_code_gen: 1800
   max_input_tokens_repair: 3000

@@ -12,6 +12,8 @@ from nlp_eval.schemas import (
     BillingMode,
     GatewayKind,
     ModelRole,
+    ReasoningEffort,
+    ReasoningMode,
     ReasoningOffMode,
     StrictModel,
 )
@@ -25,6 +27,7 @@ class BudgetConfig(StrictModel):
     max_output_tokens: int = Field(default=1536, gt=0)
     max_output_tokens_thinking: int = Field(default=4096, gt=0)
     max_retries: int = Field(default=2, ge=0, le=5)
+    prior_spend_ledger_paths: list[Path] = Field(default_factory=list)
 
 
 class GatewayConfig(StrictModel):
@@ -48,7 +51,13 @@ class ModelSpec(StrictModel):
     quantization_pin: str | None = None
     api_protocol: ApiProtocol | None = None
     api_base_url: str | None = None
+    reasoning_mode: ReasoningMode = "none"
+    reasoning_effort: ReasoningEffort | None = None
     reasoning_off_mode: ReasoningOffMode | None = None
+    max_output_tokens: int | None = Field(default=None, gt=0)
+    pool_size: int | None = Field(default=None, gt=0)
+    supports_temperature: bool | None = None
+    supports_top_p: bool | None = None
     billing_mode: BillingMode = "per_token"
     total_params: int | None = Field(default=None, gt=0)
     non_embedding_active_params: int | None = Field(default=None, gt=0)
@@ -57,12 +66,50 @@ class ModelSpec(StrictModel):
     enable_thinking_ablation: bool = False
     enable_repair_ablation: bool = False
 
+    def repair_ablation_enabled(self) -> bool:
+        """Return whether repair ablation is enabled (defaults True for small_primary if unset)."""
+        if "enable_repair_ablation" in self.model_fields_set:
+            return bool(self.enable_repair_ablation)
+        return self.role == "small_primary"
+
 
 class BenchmarksConfig(StrictModel):
     humaneval_plus_count: int = Field(default=164, gt=0)
     bigcodebench_hard_paired_tasks: int = Field(default=75, gt=0)
+    bigcodebench_hard_variants: list[Literal["instruct", "complete"]] = Field(
+        default_factory=lambda: ["instruct", "complete"]
+    )
     livecodebench_per_difficulty: int = Field(default=50, gt=0)
+    livecodebench_difficulty_counts: dict[Literal["easy", "medium", "hard"], int] | None = None
     livecodebench_release: str = Field(default="release_v6", min_length=1)
+    exclude_task_ids: list[str] = Field(default_factory=list)
+    exclude_manifest_paths: list[Path] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_benchmark_variants_and_counts(self) -> "BenchmarksConfig":
+        if not self.bigcodebench_hard_variants:
+            raise ValueError("bigcodebench_hard_variants must contain at least one variant")
+        if len(set(self.bigcodebench_hard_variants)) != len(self.bigcodebench_hard_variants):
+            raise ValueError("bigcodebench_hard_variants must not contain duplicates")
+        if self.livecodebench_difficulty_counts is not None:
+            for diff in ("easy", "medium", "hard"):
+                cnt = self.livecodebench_difficulty_counts.get(diff, 0)
+                if cnt < 0:
+                    raise ValueError(f"livecodebench_difficulty_counts[{diff!r}] must be >= 0")
+        return self
+
+    def effective_lcb_counts(self) -> dict[Literal["easy", "medium", "hard"], int]:
+        if self.livecodebench_difficulty_counts is not None:
+            return {
+                "easy": int(self.livecodebench_difficulty_counts.get("easy", 0)),
+                "medium": int(self.livecodebench_difficulty_counts.get("medium", 0)),
+                "hard": int(self.livecodebench_difficulty_counts.get("hard", 0)),
+            }
+        return {
+            "easy": self.livecodebench_per_difficulty,
+            "medium": self.livecodebench_per_difficulty,
+            "hard": self.livecodebench_per_difficulty,
+        }
 
 
 class DockerConfig(StrictModel):

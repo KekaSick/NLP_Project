@@ -125,6 +125,33 @@ def cluster_bootstrap_paired_diff(
     return cluster_bootstrap_ci(diffs_by_task_id, b_tasks=b_tasks, seed=seed, alpha=alpha)
 
 
+def exact_mcnemar_test(n10: int, n01: int) -> float:
+    """Exact two-sided conditional McNemar p-value via binomial(k=n10+n01, p=0.5)."""
+    if n10 < 0 or n01 < 0:
+        raise ValueError(f"Discordant counts must be non-negative, got n10={n10}, n01={n01}")
+    k = n10 + n01
+    if k == 0:
+        return 1.0
+    m = min(n10, n01)
+    tail = sum(math.comb(k, i) for i in range(m + 1)) / (2.0**k)
+    return min(1.0, 2.0 * tail)
+
+
+def holm_bonferroni_adjust(p_values: Sequence[float]) -> list[float]:
+    """Compute Holm-Bonferroni step-down adjusted p-values preserving original order."""
+    m = len(p_values)
+    if m == 0:
+        return []
+    indexed = sorted(enumerate(p_values), key=lambda kv: kv[1])
+    adjusted = [0.0] * m
+    running_max = 0.0
+    for rank, (orig_idx, pval) in enumerate(indexed):
+        step_p = min(1.0, (m - rank) * float(pval))
+        running_max = max(running_max, step_p)
+        adjusted[orig_idx] = running_max
+    return adjusted
+
+
 @dataclass(frozen=True)
 class SubsetFailureDecomposition:
     selected_accuracy: float

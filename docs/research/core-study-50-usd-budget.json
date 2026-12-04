@@ -1,0 +1,1070 @@
+{
+  "schema_version": "1.0",
+  "generated_at_utc": "2026-12-04T20:58:11.653568+00:00",
+  "status": "PROPOSED_CORE_50_USD_BUDGET_ANALYSIS",
+  "global_cash_cap_usd": 50.0,
+  "prior_cash_spent_usd": 0.25354573,
+  "prior_opencode_go_list_usd": 0.05945484,
+  "remaining_cash_ceiling_usd": 49.74645427,
+  "preexisting_pilot_exclusions": {
+    "unique_tasks": 15,
+    "task_instances": 20,
+    "by_benchmark": {
+      "humaneval_plus": [
+        "HumanEval/0",
+        "HumanEval/1",
+        "HumanEval/10",
+        "HumanEval/100",
+        "HumanEval/101"
+      ],
+      "bigcodebench_hard": [
+        "BigCodeBench/1004",
+        "BigCodeBench/1006",
+        "BigCodeBench/1012",
+        "BigCodeBench/1013",
+        "BigCodeBench/1015"
+      ],
+      "livecodebench": [
+        "3656",
+        "3677",
+        "3684",
+        "3692",
+        "3714"
+      ]
+    },
+    "remaining_fresh_tasks_existing_3_families": {
+      "humaneval_plus": 159,
+      "bigcodebench_hard": 143,
+      "livecodebench_newest_test5_test6": 337,
+      "livecodebench_all_release_v6": 1050,
+      "total_with_newest_lcb": 639
+    }
+  },
+  "caveats": [
+    "All cost projections are conditional on 2026-12-04 verified OpenRouter rates, token profiles, and retry overhead (+5% central / +20% high contingency).",
+    "Max-cap + 20% contingency is NOT a strict worst-case guarantee under pathological transport retries (max_retries=3 permits up to 4 charged attempts per call).",
+    "True discordant rate q and ICC are unknown; power figures are conditional on q in {0.20, 0.30, 0.40}. Dev-24 cannot precisely estimate q or ICC.",
+    "OpenRouter card top-up fees (~5.5%) and human Tier-2 audit hours are tracked separately from API cash USD.",
+    "Model choices, frontier effort/output cap, and full-run launch remain PROPOSED and ON HOLD pending user approval and pipeline readiness gate."
+  ],
+  "exact_min_n_for_10pp": {
+    "m=1": {
+      "q=0.20": {
+        "n80_exact": 168,
+        "n90_exact": 215
+      },
+      "q=0.30": {
+        "n80_exact": 249,
+        "n90_exact": 325
+      },
+      "q=0.40": {
+        "n80_exact": 329,
+        "n90_exact": 433
+      }
+    },
+    "m=2": {
+      "q=0.20": {
+        "n80_exact": 196,
+        "n90_exact": 251
+      },
+      "q=0.30": {
+        "n80_exact": 296,
+        "n90_exact": 381
+      },
+      "q=0.40": {
+        "n80_exact": 394,
+        "n90_exact": 509
+      }
+    }
+  },
+  "power_grid_10pp": [
+    {
+      "n_final": 250,
+      "contrasts": {
+        "m=1": {
+          "m": 1,
+          "alpha_holm_worst": 0.05,
+          "by_q": {
+            "0.20": {
+              "exact_power_10pp": 0.9421,
+              "mde_80_pp": 7.89,
+              "approx_ci95_halfwidth_pp": 5.54
+            },
+            "0.30": {
+              "exact_power_10pp": 0.8031,
+              "mde_80_pp": 9.66,
+              "approx_ci95_halfwidth_pp": 6.79
+            },
+            "0.40": {
+              "exact_power_10pp": 0.677,
+              "mde_80_pp": 11.15,
+              "approx_ci95_halfwidth_pp": 7.84
+            }
+          }
+        },
+        "m=2": {
+          "m": 2,
+          "alpha_holm_worst": 0.025,
+          "by_q": {
+            "0.20": {
+              "exact_power_10pp": 0.8995,
+              "mde_80_pp": 8.67,
+              "approx_ci95_halfwidth_pp": 5.54
+            },
+            "0.30": {
+              "exact_power_10pp": 0.7175,
+              "mde_80_pp": 10.62,
+              "approx_ci95_halfwidth_pp": 6.79
+            },
+            "0.40": {
+              "exact_power_10pp": 0.5711,
+              "mde_80_pp": 12.27,
+              "approx_ci95_halfwidth_pp": 7.84
+            }
+          }
+        }
+      }
+    },
+    {
+      "n_final": 300,
+      "contrasts": {
+        "m=1": {
+          "m": 1,
+          "alpha_holm_worst": 0.05,
+          "by_q": {
+            "0.20": {
+              "exact_power_10pp": 0.9736,
+              "mde_80_pp": 7.21,
+              "approx_ci95_halfwidth_pp": 5.06
+            },
+            "0.30": {
+              "exact_power_10pp": 0.8736,
+              "mde_80_pp": 8.82,
+              "approx_ci95_halfwidth_pp": 6.2
+            },
+            "0.40": {
+              "exact_power_10pp": 0.7606,
+              "mde_80_pp": 10.19,
+              "approx_ci95_halfwidth_pp": 7.16
+            }
+          }
+        },
+        "m=2": {
+          "m": 2,
+          "alpha_holm_worst": 0.025,
+          "by_q": {
+            "0.20": {
+              "exact_power_10pp": 0.951,
+              "mde_80_pp": 7.93,
+              "approx_ci95_halfwidth_pp": 5.06
+            },
+            "0.30": {
+              "exact_power_10pp": 0.8069,
+              "mde_80_pp": 9.71,
+              "approx_ci95_halfwidth_pp": 6.2
+            },
+            "0.40": {
+              "exact_power_10pp": 0.6661,
+              "mde_80_pp": 11.21,
+              "approx_ci95_halfwidth_pp": 7.16
+            }
+          }
+        }
+      }
+    },
+    {
+      "n_final": 350,
+      "contrasts": {
+        "m=1": {
+          "m": 1,
+          "alpha_holm_worst": 0.05,
+          "by_q": {
+            "0.20": {
+              "exact_power_10pp": 0.9884,
+              "mde_80_pp": 6.67,
+              "approx_ci95_halfwidth_pp": 4.69
+            },
+            "0.30": {
+              "exact_power_10pp": 0.9209,
+              "mde_80_pp": 8.17,
+              "approx_ci95_halfwidth_pp": 5.74
+            },
+            "0.40": {
+              "exact_power_10pp": 0.8268,
+              "mde_80_pp": 9.44,
+              "approx_ci95_halfwidth_pp": 6.63
+            }
+          }
+        },
+        "m=2": {
+          "m": 2,
+          "alpha_holm_worst": 0.025,
+          "by_q": {
+            "0.20": {
+              "exact_power_10pp": 0.9768,
+              "mde_80_pp": 7.34,
+              "approx_ci95_halfwidth_pp": 4.69
+            },
+            "0.30": {
+              "exact_power_10pp": 0.8707,
+              "mde_80_pp": 8.99,
+              "approx_ci95_halfwidth_pp": 5.74
+            },
+            "0.40": {
+              "exact_power_10pp": 0.7442,
+              "mde_80_pp": 10.38,
+              "approx_ci95_halfwidth_pp": 6.63
+            }
+          }
+        }
+      }
+    },
+    {
+      "n_final": 389,
+      "contrasts": {
+        "m=1": {
+          "m": 1,
+          "alpha_holm_worst": 0.05,
+          "by_q": {
+            "0.20": {
+              "exact_power_10pp": 0.9939,
+              "mde_80_pp": 6.33,
+              "approx_ci95_halfwidth_pp": 4.44
+            },
+            "0.30": {
+              "exact_power_10pp": 0.9457,
+              "mde_80_pp": 7.76,
+              "approx_ci95_halfwidth_pp": 5.44
+            },
+            "0.40": {
+              "exact_power_10pp": 0.8656,
+              "mde_80_pp": 8.96,
+              "approx_ci95_halfwidth_pp": 6.29
+            }
+          }
+        },
+        "m=2": {
+          "m": 2,
+          "alpha_holm_worst": 0.025,
+          "by_q": {
+            "0.20": {
+              "exact_power_10pp": 0.9871,
+              "mde_80_pp": 6.97,
+              "approx_ci95_halfwidth_pp": 4.44
+            },
+            "0.30": {
+              "exact_power_10pp": 0.9073,
+              "mde_80_pp": 8.53,
+              "approx_ci95_halfwidth_pp": 5.44
+            },
+            "0.40": {
+              "exact_power_10pp": 0.7941,
+              "mde_80_pp": 9.85,
+              "approx_ci95_halfwidth_pp": 6.29
+            }
+          }
+        }
+      }
+    }
+  ],
+  "scenarios": [
+    {
+      "scenario_id": "core_300_sol_flex_12k",
+      "label": "Recommended Core: 300+24, 9B+MoE3B, gpt-6.1-sol (flex, 12k cap)",
+      "category": "recommended_primary",
+      "n_final": 300,
+      "n_dev": 24,
+      "n_total": 324,
+      "replicate_seeds": 1,
+      "pool_n": 16,
+      "small_models": [
+        "qwen3.5-9b",
+        "nemotron-3.5-lightning"
+      ],
+      "frontier_model": "gpt-6.1-sol(flex)",
+      "pricing_mode": "flex",
+      "frontier_out_central_tok": 6000,
+      "frontier_out_cap_tok": 12288,
+      "primary_contrasts": 2,
+      "calls": {
+        "dev_total": 936,
+        "final_total": 11700,
+        "grand_total": 12636,
+        "small_code_calls": 11016,
+        "small_test_calls": 1296,
+        "frontier_calls": 324,
+        "sandbox_candidate_evals": 11340
+      },
+      "power_10pp_exact": {
+        "m1_q20": 0.9736,
+        "m1_q30": 0.8736,
+        "m2_q20": 0.951,
+        "m2_q30": 0.8069
+      },
+      "usd": {
+        "prior_cash_usd": 0.25354573,
+        "dev_central_inc_usd": 0.9313,
+        "dev_max_cap_20pct_inc_usd": 2.1619,
+        "final_central_inc_usd": 11.6408,
+        "final_max_cap_20pct_inc_usd": 27.0234,
+        "total_small_code_central_base_usd": 1.8132,
+        "total_small_test_central_base_usd": 0.2133,
+        "total_frontier_central_base_usd": 9.9468,
+        "total_small_code_max_base_usd": 3.428,
+        "total_small_test_max_base_usd": 0.4033,
+        "total_frontier_max_base_usd": 20.4898,
+        "global_central_usd": 12.83,
+        "global_high_avg_20pct_usd": 28.05,
+        "global_max_cap_20pct_usd": 29.44,
+        "reserve_below_50_central_usd": 37.17,
+        "reserve_below_50_max_cap_20pct_usd": 20.56,
+        "fits_50_at_max_cap_20pct": true
+      }
+    },
+    {
+      "scenario_id": "core_300_sol_flex_16k",
+      "label": "Recommended Core (16k cap): 300+24, 9B+MoE3B, gpt-6.1-sol (flex, 16k cap)",
+      "category": "recommended_primary",
+      "n_final": 300,
+      "n_dev": 24,
+      "n_total": 324,
+      "replicate_seeds": 1,
+      "pool_n": 16,
+      "small_models": [
+        "qwen3.5-9b",
+        "nemotron-3.5-lightning"
+      ],
+      "frontier_model": "gpt-6.1-sol(flex)",
+      "pricing_mode": "flex",
+      "frontier_out_central_tok": 8000,
+      "frontier_out_cap_tok": 16384,
+      "primary_contrasts": 2,
+      "calls": {
+        "dev_total": 936,
+        "final_total": 11700,
+        "grand_total": 12636,
+        "small_code_calls": 11016,
+        "small_test_calls": 1296,
+        "frontier_calls": 324,
+        "sandbox_candidate_evals": 11340
+      },
+      "power_10pp_exact": {
+        "m1_q20": 0.9736,
+        "m1_q30": 0.8736,
+        "m2_q20": 0.951,
+        "m2_q30": 0.8069
+      },
+      "usd": {
+        "prior_cash_usd": 0.25354573,
+        "dev_central_inc_usd": 1.1833,
+        "dev_max_cap_20pct_inc_usd": 2.7517,
+        "final_central_inc_usd": 14.7908,
+        "final_max_cap_20pct_inc_usd": 34.3962,
+        "total_small_code_central_base_usd": 1.8132,
+        "total_small_test_central_base_usd": 0.2133,
+        "total_frontier_central_base_usd": 13.1868,
+        "total_small_code_max_base_usd": 3.428,
+        "total_small_test_max_base_usd": 0.4033,
+        "total_frontier_max_base_usd": 27.1253,
+        "global_central_usd": 16.23,
+        "global_high_avg_20pct_usd": 36.01,
+        "global_max_cap_20pct_usd": 37.4,
+        "reserve_below_50_central_usd": 33.77,
+        "reserve_below_50_max_cap_20pct_usd": 12.6,
+        "fits_50_at_max_cap_20pct": true
+      }
+    },
+    {
+      "scenario_id": "core_300_neon_flex_12k",
+      "label": "Alternative Frontier: 300+24, 9B+MoE3B, gemini-4-neon (flex, 12k cap)",
+      "category": "alternative_frontier",
+      "n_final": 300,
+      "n_dev": 24,
+      "n_total": 324,
+      "replicate_seeds": 1,
+      "pool_n": 16,
+      "small_models": [
+        "qwen3.5-9b",
+        "nemotron-3.5-lightning"
+      ],
+      "frontier_model": "gemini-4-neon(flex)",
+      "pricing_mode": "flex",
+      "frontier_out_central_tok": 6000,
+      "frontier_out_cap_tok": 12288,
+      "primary_contrasts": 2,
+      "calls": {
+        "dev_total": 936,
+        "final_total": 11700,
+        "grand_total": 12636,
+        "small_code_calls": 11016,
+        "small_test_calls": 1296,
+        "frontier_calls": 324,
+        "sandbox_candidate_evals": 11340
+      },
+      "power_10pp_exact": {
+        "m1_q20": 0.9736,
+        "m1_q30": 0.8736,
+        "m2_q20": 0.951,
+        "m2_q30": 0.8069
+      },
+      "usd": {
+        "prior_cash_usd": 0.25354573,
+        "dev_central_inc_usd": 1.3181,
+        "dev_max_cap_20pct_inc_usd": 3.0725,
+        "final_central_inc_usd": 16.476,
+        "final_max_cap_20pct_inc_usd": 38.4066,
+        "total_small_code_central_base_usd": 1.8132,
+        "total_small_test_central_base_usd": 0.2133,
+        "total_frontier_central_base_usd": 14.9202,
+        "total_small_code_max_base_usd": 3.428,
+        "total_small_test_max_base_usd": 0.4033,
+        "total_frontier_max_base_usd": 30.7346,
+        "global_central_usd": 18.05,
+        "global_high_avg_20pct_usd": 40.22,
+        "global_max_cap_20pct_usd": 41.73,
+        "reserve_below_50_central_usd": 31.95,
+        "reserve_below_50_max_cap_20pct_usd": 8.27,
+        "fits_50_at_max_cap_20pct": true
+      }
+    },
+    {
+      "scenario_id": "fallback_250_neon_flex_16k",
+      "label": "Pre-Heldout Fallback (Neon 16k): 250+20, 9B+MoE3B, gemini-4-neon (flex, 16k cap)",
+      "category": "fallback",
+      "n_final": 250,
+      "n_dev": 20,
+      "n_total": 270,
+      "replicate_seeds": 1,
+      "pool_n": 16,
+      "small_models": [
+        "qwen3.5-9b",
+        "nemotron-3.5-lightning"
+      ],
+      "frontier_model": "gemini-4-neon(flex)",
+      "pricing_mode": "flex",
+      "frontier_out_central_tok": 8000,
+      "frontier_out_cap_tok": 16384,
+      "primary_contrasts": 1,
+      "calls": {
+        "dev_total": 780,
+        "final_total": 9750,
+        "grand_total": 10530,
+        "small_code_calls": 9180,
+        "small_test_calls": 1080,
+        "frontier_calls": 270,
+        "sandbox_candidate_evals": 9450
+      },
+      "power_10pp_exact": {
+        "m1_q20": 0.9421,
+        "m1_q30": 0.8031,
+        "m2_q20": 0.8995,
+        "m2_q30": 0.7175
+      },
+      "usd": {
+        "prior_cash_usd": 0.25354573,
+        "dev_central_inc_usd": 1.4134,
+        "dev_max_cap_20pct_inc_usd": 3.2977,
+        "final_central_inc_usd": 17.6675,
+        "final_max_cap_20pct_inc_usd": 41.2215,
+        "total_small_code_central_base_usd": 1.511,
+        "total_small_test_central_base_usd": 0.1778,
+        "total_frontier_central_base_usd": 16.4835,
+        "total_small_code_max_base_usd": 2.8567,
+        "total_small_test_max_base_usd": 0.3361,
+        "total_frontier_max_base_usd": 33.9066,
+        "global_central_usd": 19.33,
+        "global_high_avg_20pct_usd": 43.52,
+        "global_max_cap_20pct_usd": 44.77,
+        "reserve_below_50_central_usd": 30.67,
+        "reserve_below_50_max_cap_20pct_usd": 5.23,
+        "fits_50_at_max_cap_20pct": true
+      }
+    },
+    {
+      "scenario_id": "fallback_300_sol_std_8k",
+      "label": "Standard-Tier Fallback (8k): 300+24, 9B+MoE3B, gpt-6.1-sol (std, 8k cap)",
+      "category": "fallback_standard",
+      "n_final": 300,
+      "n_dev": 24,
+      "n_total": 324,
+      "replicate_seeds": 1,
+      "pool_n": 16,
+      "small_models": [
+        "qwen3.5-9b",
+        "nemotron-3.5-lightning"
+      ],
+      "frontier_model": "gpt-6.1-sol(standard)",
+      "pricing_mode": "std",
+      "frontier_out_central_tok": 4000,
+      "frontier_out_cap_tok": 8192,
+      "primary_contrasts": 2,
+      "calls": {
+        "dev_total": 936,
+        "final_total": 11700,
+        "grand_total": 12636,
+        "small_code_calls": 11016,
+        "small_test_calls": 1296,
+        "frontier_calls": 324,
+        "sandbox_candidate_evals": 11340
+      },
+      "power_10pp_exact": {
+        "m1_q20": 0.9736,
+        "m1_q30": 0.8736,
+        "m2_q20": 0.951,
+        "m2_q30": 0.8069
+      },
+      "usd": {
+        "prior_cash_usd": 0.25354573,
+        "dev_central_inc_usd": 1.275,
+        "dev_max_cap_20pct_inc_usd": 2.968,
+        "final_central_inc_usd": 15.9377,
+        "final_max_cap_20pct_inc_usd": 37.0997,
+        "total_small_code_central_base_usd": 2.6659,
+        "total_small_test_central_base_usd": 0.3136,
+        "total_frontier_central_base_usd": 13.4136,
+        "total_small_code_max_base_usd": 5.0832,
+        "total_small_test_max_base_usd": 0.598,
+        "total_frontier_max_base_usd": 27.7085,
+        "global_central_usd": 17.47,
+        "global_high_avg_20pct_usd": 38.12,
+        "global_max_cap_20pct_usd": 40.32,
+        "reserve_below_50_central_usd": 32.53,
+        "reserve_below_50_max_cap_20pct_usd": 9.68,
+        "fits_50_at_max_cap_20pct": true
+      }
+    },
+    {
+      "scenario_id": "fallback_250_sol_std_12k",
+      "label": "Standard-Tier Fallback (12k): 250+20, 9B+MoE3B, gpt-6.1-sol (std, 12k cap)",
+      "category": "fallback_standard",
+      "n_final": 250,
+      "n_dev": 20,
+      "n_total": 270,
+      "replicate_seeds": 1,
+      "pool_n": 16,
+      "small_models": [
+        "qwen3.5-9b",
+        "nemotron-3.5-lightning"
+      ],
+      "frontier_model": "gpt-6.1-sol(standard)",
+      "pricing_mode": "std",
+      "frontier_out_central_tok": 6000,
+      "frontier_out_cap_tok": 12288,
+      "primary_contrasts": 1,
+      "calls": {
+        "dev_total": 780,
+        "final_total": 9750,
+        "grand_total": 10530,
+        "small_code_calls": 9180,
+        "small_test_calls": 1080,
+        "frontier_calls": 270,
+        "sandbox_candidate_evals": 9450
+      },
+      "power_10pp_exact": {
+        "m1_q20": 0.9421,
+        "m1_q30": 0.8031,
+        "m2_q20": 0.8995,
+        "m2_q30": 0.7175
+      },
+      "usd": {
+        "prior_cash_usd": 0.25354573,
+        "dev_central_inc_usd": 1.4825,
+        "dev_max_cap_20pct_inc_usd": 3.4564,
+        "final_central_inc_usd": 18.5315,
+        "final_max_cap_20pct_inc_usd": 43.2044,
+        "total_small_code_central_base_usd": 2.2216,
+        "total_small_test_central_base_usd": 0.2614,
+        "total_frontier_central_base_usd": 16.578,
+        "total_small_code_max_base_usd": 4.236,
+        "total_small_test_max_base_usd": 0.4984,
+        "total_frontier_max_base_usd": 34.1496,
+        "global_central_usd": 20.27,
+        "global_high_avg_20pct_usd": 45.08,
+        "global_max_cap_20pct_usd": 46.91,
+        "reserve_below_50_central_usd": 29.73,
+        "reserve_below_50_max_cap_20pct_usd": 3.09,
+        "fits_50_at_max_cap_20pct": true
+      }
+    },
+    {
+      "scenario_id": "fallback_300_sonnet_std_8k",
+      "label": "Alternative Frontier (Std only, 8k): 300+24, 9B+MoE3B, claude-sonnet-5.5 (std, 8k cap)",
+      "category": "alternative_frontier",
+      "n_final": 300,
+      "n_dev": 24,
+      "n_total": 324,
+      "replicate_seeds": 1,
+      "pool_n": 16,
+      "small_models": [
+        "qwen3.5-9b",
+        "nemotron-3.5-lightning"
+      ],
+      "frontier_model": "claude-sonnet-5.5(standard)",
+      "pricing_mode": "std",
+      "frontier_out_central_tok": 4000,
+      "frontier_out_cap_tok": 8192,
+      "primary_contrasts": 2,
+      "calls": {
+        "dev_total": 936,
+        "final_total": 11700,
+        "grand_total": 12636,
+        "small_code_calls": 11016,
+        "small_test_calls": 1296,
+        "frontier_calls": 324,
+        "sandbox_candidate_evals": 11340
+      },
+      "power_10pp_exact": {
+        "m1_q20": 0.9736,
+        "m1_q30": 0.8736,
+        "m2_q20": 0.951,
+        "m2_q30": 0.8069
+      },
+      "usd": {
+        "prior_cash_usd": 0.25354573,
+        "dev_central_inc_usd": 1.275,
+        "dev_max_cap_20pct_inc_usd": 2.968,
+        "final_central_inc_usd": 15.9377,
+        "final_max_cap_20pct_inc_usd": 37.0997,
+        "total_small_code_central_base_usd": 2.6659,
+        "total_small_test_central_base_usd": 0.3136,
+        "total_frontier_central_base_usd": 13.4136,
+        "total_small_code_max_base_usd": 5.0832,
+        "total_small_test_max_base_usd": 0.598,
+        "total_frontier_max_base_usd": 27.7085,
+        "global_central_usd": 17.47,
+        "global_high_avg_20pct_usd": 38.12,
+        "global_max_cap_20pct_usd": 40.32,
+        "reserve_below_50_central_usd": 32.53,
+        "reserve_below_50_max_cap_20pct_usd": 9.68,
+        "fits_50_at_max_cap_20pct": true
+      }
+    },
+    {
+      "scenario_id": "fallback_250_sonnet_std_12k",
+      "label": "Alternative Frontier (Std only, 12k): 250+20, 9B+MoE3B, claude-sonnet-5.5 (std, 12k cap)",
+      "category": "alternative_frontier",
+      "n_final": 250,
+      "n_dev": 20,
+      "n_total": 270,
+      "replicate_seeds": 1,
+      "pool_n": 16,
+      "small_models": [
+        "qwen3.5-9b",
+        "nemotron-3.5-lightning"
+      ],
+      "frontier_model": "claude-sonnet-5.5(standard)",
+      "pricing_mode": "std",
+      "frontier_out_central_tok": 6000,
+      "frontier_out_cap_tok": 12288,
+      "primary_contrasts": 1,
+      "calls": {
+        "dev_total": 780,
+        "final_total": 9750,
+        "grand_total": 10530,
+        "small_code_calls": 9180,
+        "small_test_calls": 1080,
+        "frontier_calls": 270,
+        "sandbox_candidate_evals": 9450
+      },
+      "power_10pp_exact": {
+        "m1_q20": 0.9421,
+        "m1_q30": 0.8031,
+        "m2_q20": 0.8995,
+        "m2_q30": 0.7175
+      },
+      "usd": {
+        "prior_cash_usd": 0.25354573,
+        "dev_central_inc_usd": 1.4825,
+        "dev_max_cap_20pct_inc_usd": 3.4564,
+        "final_central_inc_usd": 18.5315,
+        "final_max_cap_20pct_inc_usd": 43.2044,
+        "total_small_code_central_base_usd": 2.2216,
+        "total_small_test_central_base_usd": 0.2614,
+        "total_frontier_central_base_usd": 16.578,
+        "total_small_code_max_base_usd": 4.236,
+        "total_small_test_max_base_usd": 0.4984,
+        "total_frontier_max_base_usd": 34.1496,
+        "global_central_usd": 20.27,
+        "global_high_avg_20pct_usd": 45.08,
+        "global_max_cap_20pct_usd": 46.91,
+        "reserve_below_50_central_usd": 29.73,
+        "reserve_below_50_max_cap_20pct_usd": 3.09,
+        "fits_50_at_max_cap_20pct": true
+      }
+    },
+    {
+      "scenario_id": "alt_300_9b_70b_sol_flex_16k",
+      "label": "Alt 2-Small (9B+70B): 300+24, gpt-6.1-sol (flex, 16k cap)",
+      "category": "sensitivity_small",
+      "n_final": 300,
+      "n_dev": 24,
+      "n_total": 324,
+      "replicate_seeds": 1,
+      "pool_n": 16,
+      "small_models": [
+        "qwen3.5-9b",
+        "llama-3.3-70b"
+      ],
+      "frontier_model": "gpt-6.1-sol(flex)",
+      "pricing_mode": "flex",
+      "frontier_out_central_tok": 8000,
+      "frontier_out_cap_tok": 16384,
+      "primary_contrasts": 2,
+      "calls": {
+        "dev_total": 936,
+        "final_total": 11700,
+        "grand_total": 12636,
+        "small_code_calls": 11016,
+        "small_test_calls": 1296,
+        "frontier_calls": 324,
+        "sandbox_candidate_evals": 11340
+      },
+      "power_10pp_exact": {
+        "m1_q20": 0.9736,
+        "m1_q30": 0.8736,
+        "m2_q20": 0.951,
+        "m2_q30": 0.8069
+      },
+      "usd": {
+        "prior_cash_usd": 0.25354573,
+        "dev_central_inc_usd": 1.3388,
+        "dev_max_cap_20pct_inc_usd": 3.0815,
+        "final_central_inc_usd": 16.7347,
+        "final_max_cap_20pct_inc_usd": 38.519,
+        "total_small_code_central_base_usd": 3.6022,
+        "total_small_test_central_base_usd": 0.4238,
+        "total_frontier_central_base_usd": 13.1868,
+        "total_small_code_max_base_usd": 6.748,
+        "total_small_test_max_base_usd": 0.7939,
+        "total_frontier_max_base_usd": 27.1253,
+        "global_central_usd": 18.33,
+        "global_high_avg_20pct_usd": 39.37,
+        "global_max_cap_20pct_usd": 41.85,
+        "reserve_below_50_central_usd": 31.67,
+        "reserve_below_50_max_cap_20pct_usd": 8.15,
+        "fits_50_at_max_cap_20pct": true
+      }
+    },
+    {
+      "scenario_id": "alt_300_9b_70b_neon_flex_12k",
+      "label": "Alt 2-Small (9B+70B): 300+24, gemini-4-neon (flex, 12k cap)",
+      "category": "sensitivity_small",
+      "n_final": 300,
+      "n_dev": 24,
+      "n_total": 324,
+      "replicate_seeds": 1,
+      "pool_n": 16,
+      "small_models": [
+        "qwen3.5-9b",
+        "llama-3.3-70b"
+      ],
+      "frontier_model": "gemini-4-neon(flex)",
+      "pricing_mode": "flex",
+      "frontier_out_central_tok": 6000,
+      "frontier_out_cap_tok": 12288,
+      "primary_contrasts": 2,
+      "calls": {
+        "dev_total": 936,
+        "final_total": 11700,
+        "grand_total": 12636,
+        "small_code_calls": 11016,
+        "small_test_calls": 1296,
+        "frontier_calls": 324,
+        "sandbox_candidate_evals": 11340
+      },
+      "power_10pp_exact": {
+        "m1_q20": 0.9736,
+        "m1_q30": 0.8736,
+        "m2_q20": 0.951,
+        "m2_q30": 0.8069
+      },
+      "usd": {
+        "prior_cash_usd": 0.25354573,
+        "dev_central_inc_usd": 1.4736,
+        "dev_max_cap_20pct_inc_usd": 3.4024,
+        "final_central_inc_usd": 18.4199,
+        "final_max_cap_20pct_inc_usd": 42.5294,
+        "total_small_code_central_base_usd": 3.6022,
+        "total_small_test_central_base_usd": 0.4238,
+        "total_frontier_central_base_usd": 14.9202,
+        "total_small_code_max_base_usd": 6.748,
+        "total_small_test_max_base_usd": 0.7939,
+        "total_frontier_max_base_usd": 30.7346,
+        "global_central_usd": 20.15,
+        "global_high_avg_20pct_usd": 43.58,
+        "global_max_cap_20pct_usd": 46.19,
+        "reserve_below_50_central_usd": 29.85,
+        "reserve_below_50_max_cap_20pct_usd": 3.81,
+        "fits_50_at_max_cap_20pct": true
+      }
+    },
+    {
+      "scenario_id": "opt3s_300_sol_flex_16k",
+      "label": "Optional 3-Small (9B+MoE3B+70B): 300+24, gpt-6.1-sol (flex, 16k cap)",
+      "category": "optional_third_small",
+      "n_final": 300,
+      "n_dev": 24,
+      "n_total": 324,
+      "replicate_seeds": 1,
+      "pool_n": 16,
+      "small_models": [
+        "qwen3.5-9b",
+        "nemotron-3.5-lightning",
+        "llama-3.3-70b"
+      ],
+      "frontier_model": "gpt-6.1-sol(flex)",
+      "pricing_mode": "flex",
+      "frontier_out_central_tok": 8000,
+      "frontier_out_cap_tok": 16384,
+      "primary_contrasts": 2,
+      "calls": {
+        "dev_total": 1392,
+        "final_total": 17400,
+        "grand_total": 18792,
+        "small_code_calls": 16524,
+        "small_test_calls": 1944,
+        "frontier_calls": 324,
+        "sandbox_candidate_evals": 16848
+      },
+      "power_10pp_exact": {
+        "m1_q20": 0.9736,
+        "m1_q30": 0.8736,
+        "m2_q20": 0.951,
+        "m2_q30": 0.8069
+      },
+      "usd": {
+        "prior_cash_usd": 0.25354573,
+        "dev_central_inc_usd": 1.4006,
+        "dev_max_cap_20pct_inc_usd": 3.2088,
+        "final_central_inc_usd": 17.508,
+        "final_max_cap_20pct_inc_usd": 40.1101,
+        "total_small_code_central_base_usd": 4.3139,
+        "total_small_test_central_base_usd": 0.5075,
+        "total_frontier_central_base_usd": 13.1868,
+        "total_small_code_max_base_usd": 8.0292,
+        "total_small_test_max_base_usd": 0.9446,
+        "total_frontier_max_base_usd": 27.1253,
+        "global_central_usd": 19.16,
+        "global_high_avg_20pct_usd": 40.68,
+        "global_max_cap_20pct_usd": 43.57,
+        "reserve_below_50_central_usd": 30.84,
+        "reserve_below_50_max_cap_20pct_usd": 6.43,
+        "fits_50_at_max_cap_20pct": true
+      }
+    },
+    {
+      "scenario_id": "opt3s_300_neon_flex_12k",
+      "label": "Optional 3-Small (9B+MoE3B+70B): 300+24, gemini-4-neon (flex, 12k cap)",
+      "category": "optional_third_small",
+      "n_final": 300,
+      "n_dev": 24,
+      "n_total": 324,
+      "replicate_seeds": 1,
+      "pool_n": 16,
+      "small_models": [
+        "qwen3.5-9b",
+        "nemotron-3.5-lightning",
+        "llama-3.3-70b"
+      ],
+      "frontier_model": "gemini-4-neon(flex)",
+      "pricing_mode": "flex",
+      "frontier_out_central_tok": 6000,
+      "frontier_out_cap_tok": 12288,
+      "primary_contrasts": 2,
+      "calls": {
+        "dev_total": 1392,
+        "final_total": 17400,
+        "grand_total": 18792,
+        "small_code_calls": 16524,
+        "small_test_calls": 1944,
+        "frontier_calls": 324,
+        "sandbox_candidate_evals": 16848
+      },
+      "power_10pp_exact": {
+        "m1_q20": 0.9736,
+        "m1_q30": 0.8736,
+        "m2_q20": 0.951,
+        "m2_q30": 0.8069
+      },
+      "usd": {
+        "prior_cash_usd": 0.25354573,
+        "dev_central_inc_usd": 1.5355,
+        "dev_max_cap_20pct_inc_usd": 3.5296,
+        "final_central_inc_usd": 19.1932,
+        "final_max_cap_20pct_inc_usd": 44.1205,
+        "total_small_code_central_base_usd": 4.3139,
+        "total_small_test_central_base_usd": 0.5075,
+        "total_frontier_central_base_usd": 14.9202,
+        "total_small_code_max_base_usd": 8.0292,
+        "total_small_test_max_base_usd": 0.9446,
+        "total_frontier_max_base_usd": 30.7346,
+        "global_central_usd": 20.98,
+        "global_high_avg_20pct_usd": 44.89,
+        "global_max_cap_20pct_usd": 47.9,
+        "reserve_below_50_central_usd": 29.02,
+        "reserve_below_50_max_cap_20pct_usd": 2.1,
+        "fits_50_at_max_cap_20pct": true
+      }
+    },
+    {
+      "scenario_id": "opt3s_250_neon_flex_16k",
+      "label": "Optional 3-Small Stress (9B+MoE3B+70B): 250+20, gemini-4-neon (flex, 16k cap)",
+      "category": "optional_third_small",
+      "n_final": 250,
+      "n_dev": 20,
+      "n_total": 270,
+      "replicate_seeds": 1,
+      "pool_n": 16,
+      "small_models": [
+        "qwen3.5-9b",
+        "nemotron-3.5-lightning",
+        "llama-3.3-70b"
+      ],
+      "frontier_model": "gemini-4-neon(flex)",
+      "pricing_mode": "flex",
+      "frontier_out_central_tok": 8000,
+      "frontier_out_cap_tok": 16384,
+      "primary_contrasts": 1,
+      "calls": {
+        "dev_total": 1160,
+        "final_total": 14500,
+        "grand_total": 15660,
+        "small_code_calls": 13770,
+        "small_test_calls": 1620,
+        "frontier_calls": 270,
+        "sandbox_candidate_evals": 14040
+      },
+      "power_10pp_exact": {
+        "m1_q20": 0.9421,
+        "m1_q30": 0.8031,
+        "m2_q20": 0.8995,
+        "m2_q30": 0.7175
+      },
+      "usd": {
+        "prior_cash_usd": 0.25354573,
+        "dev_central_inc_usd": 1.5945,
+        "dev_max_cap_20pct_inc_usd": 3.6786,
+        "final_central_inc_usd": 19.9318,
+        "final_max_cap_20pct_inc_usd": 45.983,
+        "total_small_code_central_base_usd": 3.5949,
+        "total_small_test_central_base_usd": 0.4229,
+        "total_frontier_central_base_usd": 16.4835,
+        "total_small_code_max_base_usd": 6.691,
+        "total_small_test_max_base_usd": 0.7872,
+        "total_frontier_max_base_usd": 33.9066,
+        "global_central_usd": 21.78,
+        "global_high_avg_20pct_usd": 47.41,
+        "global_max_cap_20pct_usd": 49.92,
+        "reserve_below_50_central_usd": 28.22,
+        "reserve_below_50_max_cap_20pct_usd": 0.08,
+        "fits_50_at_max_cap_20pct": true
+      }
+    },
+    {
+      "scenario_id": "sens_350_sol_flex_16k",
+      "label": "Sensitivity 350+24: 9B+MoE3B, gpt-6.1-sol (flex, 16k cap)",
+      "category": "sensitivity_n",
+      "n_final": 350,
+      "n_dev": 24,
+      "n_total": 374,
+      "replicate_seeds": 1,
+      "pool_n": 16,
+      "small_models": [
+        "qwen3.5-9b",
+        "nemotron-3.5-lightning"
+      ],
+      "frontier_model": "gpt-6.1-sol(flex)",
+      "pricing_mode": "flex",
+      "frontier_out_central_tok": 8000,
+      "frontier_out_cap_tok": 16384,
+      "primary_contrasts": 2,
+      "calls": {
+        "dev_total": 936,
+        "final_total": 13650,
+        "grand_total": 14586,
+        "small_code_calls": 12716,
+        "small_test_calls": 1496,
+        "frontier_calls": 374,
+        "sandbox_candidate_evals": 13090
+      },
+      "power_10pp_exact": {
+        "m1_q20": 0.9884,
+        "m1_q30": 0.9209,
+        "m2_q20": 0.9768,
+        "m2_q30": 0.8707
+      },
+      "usd": {
+        "prior_cash_usd": 0.25354573,
+        "dev_central_inc_usd": 1.1833,
+        "dev_max_cap_20pct_inc_usd": 2.7517,
+        "final_central_inc_usd": 17.2559,
+        "final_max_cap_20pct_inc_usd": 40.1289,
+        "total_small_code_central_base_usd": 2.0931,
+        "total_small_test_central_base_usd": 0.2462,
+        "total_frontier_central_base_usd": 15.2218,
+        "total_small_code_max_base_usd": 3.957,
+        "total_small_test_max_base_usd": 0.4655,
+        "total_frontier_max_base_usd": 31.3113,
+        "global_central_usd": 18.69,
+        "global_high_avg_20pct_usd": 41.53,
+        "global_max_cap_20pct_usd": 43.13,
+        "reserve_below_50_central_usd": 31.31,
+        "reserve_below_50_max_cap_20pct_usd": 6.87,
+        "fits_50_at_max_cap_20pct": true
+      }
+    },
+    {
+      "scenario_id": "sens_389_sol_flex_12k",
+      "label": "Sensitivity 389+20: 9B+MoE3B, gpt-6.1-sol (flex, 12k cap)",
+      "category": "sensitivity_n",
+      "n_final": 389,
+      "n_dev": 20,
+      "n_total": 409,
+      "replicate_seeds": 1,
+      "pool_n": 16,
+      "small_models": [
+        "qwen3.5-9b",
+        "nemotron-3.5-lightning"
+      ],
+      "frontier_model": "gpt-6.1-sol(flex)",
+      "pricing_mode": "flex",
+      "frontier_out_central_tok": 6000,
+      "frontier_out_cap_tok": 12288,
+      "primary_contrasts": 2,
+      "calls": {
+        "dev_total": 780,
+        "final_total": 15171,
+        "grand_total": 15951,
+        "small_code_calls": 13906,
+        "small_test_calls": 1636,
+        "frontier_calls": 409,
+        "sandbox_candidate_evals": 14315
+      },
+      "power_10pp_exact": {
+        "m1_q20": 0.9939,
+        "m1_q30": 0.9457,
+        "m2_q20": 0.9871,
+        "m2_q30": 0.9073
+      },
+      "usd": {
+        "prior_cash_usd": 0.25354573,
+        "dev_central_inc_usd": 0.7761,
+        "dev_max_cap_20pct_inc_usd": 1.8016,
+        "final_central_inc_usd": 15.0942,
+        "final_max_cap_20pct_inc_usd": 35.0403,
+        "total_small_code_central_base_usd": 2.2889,
+        "total_small_test_central_base_usd": 0.2693,
+        "total_frontier_central_base_usd": 12.5563,
+        "total_small_code_max_base_usd": 4.3273,
+        "total_small_test_max_base_usd": 0.5091,
+        "total_frontier_max_base_usd": 25.8652,
+        "global_central_usd": 16.12,
+        "global_high_avg_20pct_usd": 35.34,
+        "global_max_cap_20pct_usd": 37.1,
+        "reserve_below_50_central_usd": 33.88,
+        "reserve_below_50_max_cap_20pct_usd": 12.9,
+        "fits_50_at_max_cap_20pct": true
+      }
+    }
+  ]
+}

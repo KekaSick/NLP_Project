@@ -26,6 +26,7 @@ class CacheKeyInput:
     max_tokens: int
     reasoning_config: Mapping[str, Any] | None
     sample_idx: int
+    replicate_idx: int = 0
 
 
 def hash_rendered_messages(messages: Sequence[Mapping[str, Any]]) -> str:
@@ -51,5 +52,6 @@ def build_cache_key(params: CacheKeyInput) -> str:
             dict(params.reasoning_config) if params.reasoning_config is not None else None
         ),
         "sample_idx": params.sample_idx,
+        "replicate_idx": int(params.replicate_idx),
     }
     return hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()

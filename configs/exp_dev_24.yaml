@@ -1,0 +1,122 @@
+# Dev-24 Preflight & Validation Split Configuration
+# Part of the focused $30-target ($50 emergency ceiling) Core-300 protocol:
+#   docs/specs/core-study-50-usd.md
+# Status: LOCAL PREPARATION READY — PAID RUNS ON HOLD PENDING EXPLICIT USER APPROVAL.
+# Strictly excludes all 15 legacy pilot tasks from runs/exp-main-2026/.
+# Projected dev-24 cash cost: ~$0.93 central / ~$2.16 max-cap base + 20% contingency.
+
+experiment_id: exp-dev-24-2026
+seed: 2026
+runs_dir: runs
+subset_mode: full
+
+budget:
+  # Target global cash cap <= $30.00 (including $0.25354573 already spent in exp-main-2026).
+  # Emergency ceiling of $50.00 applies ONLY if dev-24 demonstrates 12k truncation > 5-10% or flex instability.
+  hard_cap_usd: 30.0
+  prior_spend_ledger_paths:
+    - runs/exp-main-2026/cost_ledger.jsonl
+  max_input_tokens_code_gen: 1800
+  max_input_tokens_repair: 3000
+  max_repair_feedback_tokens: 400
+  max_output_tokens: 2048
+  max_output_tokens_thinking: 4096
+  max_retries: 3
+
+gateways:
+  openrouter:
+    kind: openrouter
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    timeout_seconds: 180.0
+
+models:
+  # Primary small model (Dense 9.65B / 7.17B non-emb) — carries confirmatory contrasts C1 & C2
+  - model_id: qwen3.5-9b
+    role: small_primary
+    architecture_type: dense
+    gateway: openrouter
+    model_slug: qwen/qwen3.5-9b
+    endpoint_pin: deepinfra/bf16/flex
+    quantization_pin: bf16
+    reasoning_mode: none
+    max_output_tokens: 2048
+    pool_size: 16
+    total_params: 9653104368
+    non_embedding_active_params: 7170000000
+    enable_thinking_ablation: false
+    enable_repair_ablation: false
+
+  # Secondary small model (Sparse MoE 30B / 3B active) — dense-vs-MoE & plural small-model coverage
+  - model_id: nemotron-3.5-lightning
+    role: small_secondary
+    architecture_type: moe
+    gateway: openrouter
+    model_slug: nvidia/nemotron-3.5-lightning
+    endpoint_pin: darkbloom/int4
+    quantization_pin: int4
+    reasoning_mode: none
+    max_output_tokens: 2048
+    pool_size: 16
+    total_params: 30000000000
+    non_embedding_active_params: 3000000000
+    enable_thinking_ablation: false
+    enable_repair_ablation: false
+
+  # Operational frontier single-attempt reference (N=1, native reasoning preserved at 12k cap)
+  - model_id: gpt-6.1-sol
+    role: large_frontier
+    architecture_type: frontier
+    gateway: openrouter
+    model_slug: openai/gpt-6.1-sol
+    endpoint_pin: openai/flex
+    quantization_pin: unknown
+    reasoning_mode: native
+    reasoning_effort: medium
+    max_output_tokens: 12288
+    supports_temperature: false
+    supports_top_p: false
+    enable_thinking_ablation: false
+    enable_repair_ablation: false
+
+benchmarks:
+  humaneval_plus_count: 8
+  bigcodebench_hard_paired_tasks: 8
+  bigcodebench_hard_variants:
+    - complete
+  livecodebench_per_difficulty: 3
+  livecodebench_difficulty_counts:
+    easy: 3
+    medium: 3
+    hard: 2
+  livecodebench_release: release_v6
+  # Strictly exclude all 15 unique tasks from the legacy pilot in runs/exp-main-2026/
+  exclude_task_ids:
+    - HumanEval/0
+    - HumanEval/1
+    - HumanEval/10
+    - HumanEval/100
+    - HumanEval/101
+    - BigCodeBench/1004
+    - BigCodeBench/1006
+    - BigCodeBench/1012
+    - BigCodeBench/1013
+    - BigCodeBench/1015
+    - "3656"
+    - "3677"
+    - "3684"
+    - "3692"
+    - "3714"
+
+docker:
+  memory_limit: 4g
+  cpus: 2.0
+  pids_limit: 256
+  per_test_timeout_seconds: 10.0
+  tmpfs_size: 512m
+  require_pinned_digests: true
+  images:
+    default: python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+    selection: python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+    evalplus: python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+    bigcodebench: bigcodebench/bigcodebench-evaluate@sha256:a3cd34ec3840a49d6b7afb240f4bdd47c350bc5991043fd0a91773830f7cd405

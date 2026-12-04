@@ -21,7 +21,7 @@ from nlp_eval.gateways.budget import (
     compute_worst_case_call_usd,
 )
 from nlp_eval.gateways.cache import CachedInference, ResponseCache
-from nlp_eval.schemas import CostRecord, CostStage, LockedModelEntry
+from nlp_eval.schemas import CostRecord, CostStage, FinishReason, LockedModelEntry
 
 RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 
@@ -49,6 +49,7 @@ class GatewayRequest:
     max_input_tokens: int
     reasoning_enabled: bool = False
     sample_idx: int = 0
+    replicate_idx: int = 0
     cache_stage_tag: str | None = None
 
 
@@ -60,6 +61,7 @@ class GatewayResponse:
     from_cache: bool
     cost_record: CostRecord
     raw_response: dict[str, Any]
+    finish_reason: FinishReason = "stop"
 
 
 def estimate_rendered_messages_tokens(messages: Sequence[Mapping[str, Any]]) -> int:
@@ -94,14 +96,20 @@ def build_chat_payload(request: GatewayRequest) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": request.model.model_slug,
             "input": input_msgs,
-            "temperature": float(request.temperature),
-            "top_p": float(request.top_p),
             "max_output_tokens": int(request.max_tokens),
         }
+        if request.model.supports_temperature:
+            payload["temperature"] = float(request.temperature)
+        if request.model.supports_top_p:
+            payload["top_p"] = float(request.top_p)
         if system_parts:
             payload["instructions"] = "\n\n".join(system_parts)
         if request.model.supports_reasoning_param:
-            effort = "medium" if request.reasoning_enabled else "none"
+            effort = (
+                (request.model.reasoning_effort or "medium")
+                if request.reasoning_enabled
+                else "none"
+            )
             payload["reasoning"] = {"effort": effort}
         return payload
 
@@ -117,9 +125,10 @@ def build_chat_payload(request: GatewayRequest) -> dict[str, Any]:
         payload = {
             "model": request.model.model_slug,
             "messages": non_sys,
-            "temperature": float(request.temperature),
             "max_tokens": int(request.max_tokens),
         }
+        if request.model.supports_temperature:
+            payload["temperature"] = float(request.temperature)
         if system_parts:
             payload["system"] = "\n\n".join(system_parts)
         if request.model.supports_reasoning_param:
@@ -135,10 +144,12 @@ def build_chat_payload(request: GatewayRequest) -> dict[str, Any]:
     payload = {
         "model": request.model.model_slug,
         "messages": [dict(m) for m in request.messages],
-        "temperature": float(request.temperature),
-        "top_p": float(request.top_p),
         "max_tokens": int(request.max_tokens),
     }
+    if request.model.supports_temperature:
+        payload["temperature"] = float(request.temperature)
+    if request.model.supports_top_p:
+        payload["top_p"] = float(request.top_p)
     if request.model.gateway == "openrouter":
         provider_cfg: dict[str, Any] = {
             "order": [request.model.endpoint_pin],
@@ -151,18 +162,32 @@ def build_chat_payload(request: GatewayRequest) -> dict[str, Any]:
         payload["provider"] = provider_cfg
         if request.model.supports_reasoning_param:
             if request.reasoning_enabled:
-                think_budget = max(512, int(request.max_tokens) - 1536)
-                payload["reasoning"] = {"enabled": True, "max_tokens": think_budget}
+                if request.model.reasoning_mode == "native" or request.model.reasoning_effort:
+                    payload["reasoning"] = {
+                        "effort": request.model.reasoning_effort or "medium"
+                    }
+                else:
+                    think_budget = max(512, int(request.max_tokens) - 1536)
+                    payload["reasoning"] = {"enabled": True, "max_tokens": think_budget}
             else:
                 payload["reasoning"] = {"enabled": False}
     elif request.model.gateway == "opencode":
         if request.model.supports_reasoning_param:
             if request.model.reasoning_off_mode == "effort_none":
-                payload["reasoning_effort"] = "medium" if request.reasoning_enabled else "none"
+                payload["reasoning_effort"] = (
+                    (request.model.reasoning_effort or "medium")
+                    if request.reasoning_enabled
+                    else "none"
+                )
             elif request.model.reasoning_off_mode != "omit":
                 if request.reasoning_enabled:
-                    think_budget = max(512, int(request.max_tokens) - 1536)
-                    payload["reasoning"] = {"enabled": True, "max_tokens": think_budget}
+                    if request.model.reasoning_mode == "native" or request.model.reasoning_effort:
+                        payload["reasoning"] = {
+                            "effort": request.model.reasoning_effort or "medium"
+                        }
+                    else:
+                        think_budget = max(512, int(request.max_tokens) - 1536)
+                        payload["reasoning"] = {"enabled": True, "max_tokens": think_budget}
                 else:
                     payload["reasoning"] = {"enabled": False}
     return payload
@@ -251,6 +276,40 @@ def _extract_message(
     return str(content), (str(reasoning) if reasoning is not None else None)
 
 
+def _extract_finish_reason(
+    raw: dict[str, Any], protocol: str = "chat_completions"
+) -> FinishReason:
+    """Normalize provider stop/finish reasons to canonical FinishReason enum."""
+    raw_reason = ""
+    if protocol == "responses":
+        status = str(raw.get("status") or "").lower()
+        inc = raw.get("incomplete_details") or {}
+        inc_reason = str(inc.get("reason") or "").lower() if isinstance(inc, dict) else ""
+        if inc_reason == "max_output_tokens":
+            return "length"
+        if inc_reason == "content_filter":
+            return "content_filter"
+        if status == "completed":
+            return "stop"
+        raw_reason = inc_reason or status
+    elif protocol == "anthropic_messages":
+        raw_reason = str(raw.get("stop_reason") or "").lower()
+    else:
+        choices = raw.get("choices") or []
+        if choices and isinstance(choices[0], dict):
+            raw_reason = str(choices[0].get("finish_reason") or "").lower()
+
+    if raw_reason in ("", "stop", "end_turn", "completed"):
+        return "stop"
+    if raw_reason in ("length", "max_tokens", "max_output_tokens"):
+        return "length"
+    if raw_reason in ("content_filter", "safety"):
+        return "content_filter"
+    if raw_reason == "refusal":
+        return "refusal"
+    return "other"
+
+
 class GatewayAdapter:
     """Async OpenAI-compatible client with caching, atomic budget guard, and bounded retries."""
 
@@ -314,7 +373,11 @@ class GatewayAdapter:
         cache_stage = request.cache_stage_tag or request.stage
         reasoning_cfg: dict[str, Any] = {"enabled": bool(request.reasoning_enabled)}
         if request.reasoning_enabled and request.model.supports_reasoning_param:
-            reasoning_cfg["max_tokens"] = max(512, int(request.max_tokens) - 1536)
+            if request.model.reasoning_mode == "native" or request.model.reasoning_effort:
+                reasoning_cfg["mode"] = request.model.reasoning_mode
+                reasoning_cfg["effort"] = request.model.reasoning_effort or "medium"
+            else:
+                reasoning_cfg["max_tokens"] = max(512, int(request.max_tokens) - 1536)
         cache_key = build_cache_key(
             CacheKeyInput(
                 gateway=request.model.gateway,
@@ -328,6 +391,7 @@ class GatewayAdapter:
                 max_tokens=request.max_tokens,
                 reasoning_config=reasoning_cfg,
                 sample_idx=request.sample_idx,
+                replicate_idx=request.replicate_idx,
             )
         )
 
@@ -341,6 +405,9 @@ class GatewayAdapter:
                     from_cache=True,
                     cost_record=cached.cost_record,
                     raw_response=cached.raw_response,
+                    finish_reason=_extract_finish_reason(
+                        cached.raw_response, protocol=request.model.api_protocol
+                    ),
                 )
 
         payload = build_chat_payload(request)
@@ -355,7 +422,7 @@ class GatewayAdapter:
                 output_usd_per_1m=request.model.output_usd_per_1m,
             )
         )
-        raw, latency_ms, reservation_id = await self._post_with_budgeted_retries(
+        raw, latency_ms, reservation_id, attempt_idx = await self._post_with_budgeted_retries(
             url=self._endpoint_url(request),
             payload=payload,
             request=request,
@@ -368,6 +435,7 @@ class GatewayAdapter:
             raw, protocol=proto
         )
         content, reasoning_content = _extract_message(raw, protocol=proto)
+        finish_reason = _extract_finish_reason(raw, protocol=proto)
         snapshot_usd = compute_usd(
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
@@ -385,8 +453,10 @@ class GatewayAdapter:
             cache_key=cache_key,
             model_id=request.model.model_id,
             gateway=request.model.gateway,
+            billing_mode=request.model.billing_mode,
             stage=request.stage,
             cache_stage_tag=cache_stage,
+            attempt_idx=attempt_idx,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             reasoning_tokens=reasoning_tokens,
@@ -422,6 +492,7 @@ class GatewayAdapter:
             from_cache=False,
             cost_record=cost_record,
             raw_response=raw,
+            finish_reason=finish_reason,
         )
 
     async def _post_with_budgeted_retries(
@@ -432,7 +503,7 @@ class GatewayAdapter:
         request: GatewayRequest,
         cache_key: str,
         worst_case_usd: float,
-    ) -> tuple[dict[str, Any], int, str | None]:
+    ) -> tuple[dict[str, Any], int, str | None, int]:
         """Reserve each retry separately and retain conservative charges for ambiguous timeouts."""
         own_client = self._external_client is None
         client = (
@@ -462,7 +533,10 @@ class GatewayAdapter:
                             cache_key=cache_key,
                             model_id=request.model.model_id,
                             gateway=request.model.gateway,
+                            billing_mode=request.model.billing_mode,
                             stage=request.stage,
+                            cache_stage_tag=request.cache_stage_tag or request.stage,
+                            attempt_idx=attempt,
                             prompt_tokens=request.max_input_tokens,
                             completion_tokens=request.max_tokens,
                             reasoning_tokens=0,
@@ -487,7 +561,7 @@ class GatewayAdapter:
 
                 elapsed_ms = max(0, int((time.perf_counter() - started) * 1000))
                 if resp.status_code == 200:
-                    return dict(resp.json()), elapsed_ms, reservation_id
+                    return dict(resp.json()), elapsed_ms, reservation_id, attempt
 
                 # Confirmed non-200 HTTP rejection: unbilled, release reservation cleanly
                 if self.budget_ledger is not None and reservation_id is not None:

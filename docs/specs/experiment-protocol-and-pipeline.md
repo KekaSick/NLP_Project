@@ -1,7 +1,9 @@
 # Specification: Experimental Protocol & Reproducible Evaluation Pipeline
 
+> **Status Pointer (`2026-12-04`)**: This document describes the broader legacy 11-model expansion (including iterative repair, thinking ablations, and Tier-1.5 reward-hacking audit), which is **not** the final approved core study. Those broader modules remain preserved as optional/future work. See the proposed focused **`$50` core study specification** in [core-study-50-usd.md](core-study-50-usd.md) (DRAFT/PROPOSED; full run and paid probes remain ON HOLD).
+
 - **Project**: What Small Coding Models Can and Cannot Do
-- **Status**: Implemented & updated for 11-model Dense/MoE lineup + Tier-1.5 Reward-Hacking Audit (ready for live `#11` preflight & pilot)
+- **Status**: Legacy broader protocol (preserved as optional/future reference; superseded as active core proposal by [core-study-50-usd.md](core-study-50-usd.md))
 - **Owner**: Gemini 4 Neon (high thinking)
 - **Date**: 2026-12-04
 - **References**:

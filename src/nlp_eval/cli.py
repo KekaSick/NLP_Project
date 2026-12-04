@@ -14,8 +14,29 @@ from nlp_eval.gateways.budget import BudgetExceededError
 from nlp_eval.gateways.preflight import run_preflight
 from nlp_eval.generation.runner import run_generate, run_generate_tests
 from nlp_eval.repair.runner import run_repair
+from nlp_eval.schemas import BudgetN
 from nlp_eval.selection.matrix import run_selection_matrix
 from nlp_eval.selection.policies import run_offline_selection
+
+_VALID_BUDGETS: set[int] = {1, 2, 3, 4, 5, 8, 16}
+
+
+def _parse_budgets(raw: str) -> tuple[BudgetN, ...]:
+    parts = [p.strip() for p in raw.split(",") if p.strip()]
+    if not parts:
+        raise typer.BadParameter("At least one budget N must be provided (e.g. '1,2,4,8,16').")
+    parsed: list[BudgetN] = []
+    for part in parts:
+        try:
+            val = int(part)
+        except ValueError as exc:
+            raise typer.BadParameter(f"Invalid budget integer: {part!r}") from exc
+        if val not in _VALID_BUDGETS:
+            raise typer.BadParameter(
+                f"Unsupported budget N={val}; supported values: {sorted(_VALID_BUDGETS)}"
+            )
+        parsed.append(val)  # type: ignore[arg-type]
+    return tuple(parsed)
 
 app = typer.Typer(
     name="nlp-eval",
@@ -119,11 +140,26 @@ def generate(
             help="Run standard non-thinking main pool or thinking ablation.",
         ),
     ] = "main",
+    max_concurrency: Annotated[
+        int,
+        typer.Option(
+            "--max-concurrency",
+            min=1,
+            help="Maximum concurrent in-flight API requests per model.",
+        ),
+    ] = 6,
 ) -> None:
     """Generate greedy N=1 and sampled N=16 Candidate Pools into candidates.jsonl."""
     exp_cfg = load_experiment_config(config)
     try:
-        records = asyncio.run(run_generate(exp_cfg, subset=subset, ablation=ablation))
+        records = asyncio.run(
+            run_generate(
+                exp_cfg,
+                subset=subset,
+                ablation=ablation,
+                max_concurrency=max_concurrency,
+            )
+        )
     except Exception as exc:
         typer.echo(f"Generation failed: {exc}", err=True)
         raise typer.Exit(code=1) from exc
@@ -137,11 +173,21 @@ def generate_tests(
         Literal["pilot", "full"],
         typer.Option("--subset", help="Run pilot or full subset for self-test synthesis."),
     ] = "pilot",
+    max_concurrency: Annotated[
+        int,
+        typer.Option(
+            "--max-concurrency",
+            min=1,
+            help="Maximum concurrent in-flight API requests per model.",
+        ),
+    ] = 6,
 ) -> None:
     """Synthesize and AST-validate Self-Generated Tests for small models."""
     exp_cfg = load_experiment_config(config)
     try:
-        tests, discarded = asyncio.run(run_generate_tests(exp_cfg, subset=subset))
+        tests, discarded = asyncio.run(
+            run_generate_tests(exp_cfg, subset=subset, max_concurrency=max_concurrency)
+        )
     except Exception as exc:
         typer.echo(f"Self-test generation failed: {exc}", err=True)
         raise typer.Exit(code=1) from exc
@@ -173,11 +219,29 @@ def repair(config: ConfigOption) -> None:
 
 
 @app.command("select")
-def select(config: ConfigOption) -> None:
+def select(
+    config: ConfigOption,
+    budgets: Annotated[
+        str,
+        typer.Option(
+            "--budgets",
+            help="Comma-separated N budgets to evaluate offline (e.g. '1,2,4,8,16').",
+        ),
+    ] = "1,2,3,4,5,8,16",
+    subsamples: Annotated[
+        int,
+        typer.Option(
+            "--subsamples",
+            min=1,
+            help="Number of seeded subsamples for intermediate N (1 < N < pool_size).",
+        ),
+    ] = 200,
+) -> None:
     """Run offline Selection Policies (CodeT, MBR-EXEC, pass-count) over Execution Matrix."""
     exp_cfg = load_experiment_config(config)
+    parsed_budgets = _parse_budgets(budgets)
     try:
-        decisions = run_offline_selection(exp_cfg)
+        decisions = run_offline_selection(exp_cfg, budgets=parsed_budgets, b_sub=subsamples)
     except Exception as exc:
         typer.echo(f"Offline selection failed: {exc}", err=True)
         raise typer.Exit(code=1) from exc
@@ -197,11 +261,20 @@ def evaluate_heldout(config: ConfigOption) -> None:
 
 
 @app.command("analyze")
-def analyze(config: ConfigOption) -> None:
+def analyze(
+    config: ConfigOption,
+    tier2_count: Annotated[
+        int,
+        typer.Option(
+            "--tier2-count",
+            help="Target number of blinded failure cases exported to the Tier-2 packet.",
+        ),
+    ] = 150,
+) -> None:
     """Compute Pareto tables/plots, bootstrap CIs, Tier-1 breakdown, and Tier-2 packet."""
     exp_cfg = load_experiment_config(config)
     try:
-        artifacts = run_analysis(exp_cfg)
+        artifacts = run_analysis(exp_cfg, tier2_target_count=tier2_count)
     except Exception as exc:
         typer.echo(f"Analysis failed: {exc}", err=True)
         raise typer.Exit(code=1) from exc

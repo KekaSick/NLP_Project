@@ -134,6 +134,8 @@ def fetch_livecodebench_live(
     *,
     release: str = "release_v6",
     per_difficulty: int = 50,
+    difficulty_counts: dict[str, int] | None = None,
+    exclude_task_ids: set[str] | None = None,
     client: httpx.Client | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
     """Download newest-first LiveCodeBench shards until every difficulty bucket is satisfied."""
@@ -142,6 +144,11 @@ def fetch_livecodebench_live(
         supported = ", ".join(sorted(LIVECODEBENCH_RELEASE_SHARDS_NEWEST_FIRST))
         raise ValueError(f"Unsupported LiveCodeBench release {release!r}; supported: {supported}")
 
+    excluded = exclude_task_ids or set()
+    needed = {
+        d: (int(difficulty_counts[d]) if difficulty_counts is not None else per_difficulty)
+        for d in ("easy", "medium", "hard")
+    }
     rows_by_qid: dict[str, dict[str, Any]] = {}
     diff_counts: Counter[str] = Counter()
 
@@ -157,8 +164,9 @@ def fetch_livecodebench_live(
                 qid = str(row["question_id"])
                 if qid not in rows_by_qid:
                     rows_by_qid[qid] = row
-                    diff_counts[str(row.get("difficulty", "")).lower()] += 1
-        if all(diff_counts[d] >= per_difficulty for d in ("easy", "medium", "hard")):
+                    if qid not in excluded:
+                        diff_counts[str(row.get("difficulty", "")).lower()] += 1
+        if all(diff_counts[d] >= needed[d] for d in ("easy", "medium", "hard")):
             break
 
     revision_tag = f"{release}@{LIVECODEBENCH_REVISION[:12]}"

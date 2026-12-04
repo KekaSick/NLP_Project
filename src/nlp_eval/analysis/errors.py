@@ -18,6 +18,9 @@ TIER1_CLASSES = (
     "L2c_timeout_or_resource",
     "L3a_wrong_answer_passed_selection",
     "L3b_wrong_answer_failed_selection",
+    "policy_refusal",
+    "empty_completion",
+    "truncated_completion",
     "infra_error",
 )
 
@@ -48,6 +51,12 @@ def classify_tier1_error(
         return "infra_error"
     if heldout.passed:
         return "L0_pass"
+    if candidate.completion_status != "ok":
+        return candidate.completion_status
+    if candidate.finish_reason in ("content_filter", "refusal"):
+        return "policy_refusal"
+    if candidate.finish_reason == "length":
+        return "truncated_completion"
 
     exc = heldout.result.exception_type or ""
     if candidate.extraction_status in ("empty", "syntax_error") or exc in _SYNTAX_EXCS:

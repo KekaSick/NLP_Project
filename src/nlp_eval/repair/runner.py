@@ -193,6 +193,7 @@ async def run_repair(
         ledger = AtomicBudgetLedger(
             hard_cap_usd=config.budget.hard_cap_usd,
             ledger_path=run_dir / "cost_ledger.jsonl",
+            prior_ledger_paths=config.budget.prior_spend_ledger_paths,
         )
         adapters = {
             gw_name: GatewayAdapter(
@@ -226,10 +227,10 @@ async def run_repair(
 
     for locked_model in models_lock.models:
         spec = specs_by_id[locked_model.model_id]
-        run_for_model = bool(
-            locked_model.enable_repair_ablation
-            or spec.enable_repair_ablation
-            or locked_model.role == "small_primary"
+        run_for_model = (
+            bool(spec.enable_repair_ablation)
+            if "enable_repair_ablation" in spec.model_fields_set
+            else bool(locked_model.enable_repair_ablation or spec.repair_ablation_enabled())
         )
         if not run_for_model:
             continue

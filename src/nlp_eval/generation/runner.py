@@ -19,7 +19,13 @@ from nlp_eval.generation.extract import (
     extract_and_validate_self_tests,
 )
 from nlp_eval.generation.prompts import build_code_messages, build_self_test_messages
-from nlp_eval.schemas import CandidateRecord, ModelsLock, SelectionTestRecord
+from nlp_eval.schemas import (
+    CandidateRecord,
+    CompletionStatus,
+    FinishReason,
+    ModelsLock,
+    SelectionTestRecord,
+)
 from nlp_eval.storage import read_json, read_jsonl, write_jsonl_atomic
 
 
@@ -53,6 +59,21 @@ def select_pilot_subset(views: list[SelectionTaskView]) -> list[SelectionTaskVie
     return [*he, *bcb, *lcb]
 
 
+def _resolve_completion_status(
+    finish_reason: FinishReason,
+    raw_content: str,
+    extracted_code: str,
+) -> CompletionStatus:
+    """Distinguish boundary outcomes (refusal/truncation/empty) from syntax errors."""
+    if finish_reason in ("content_filter", "refusal"):
+        return "policy_refusal"
+    if finish_reason == "length":
+        return "truncated_completion"
+    if not raw_content.strip() or not extracted_code.strip():
+        return "empty_completion"
+    return "ok"
+
+
 def _build_adapters(
     config: ExperimentConfig,
     run_dir: Path,
@@ -64,6 +85,7 @@ def _build_adapters(
     ledger = AtomicBudgetLedger(
         hard_cap_usd=config.budget.hard_cap_usd,
         ledger_path=run_dir / "cost_ledger.jsonl",
+        prior_ledger_paths=config.budget.prior_spend_ledger_paths,
     )
     return {
         gw_name: GatewayAdapter(
@@ -170,9 +192,14 @@ async def run_generate(
                             extraction_status="empty",
                             sanitized_code="",
                             sanitizer_applied=False,
+                            finish_reason="refusal",
+                            completion_status="policy_refusal",
                             created_at_utc=datetime.now(UTC),
                         )
                 ext = extract_and_sanitize_python(resp.content)
+                comp_status = _resolve_completion_status(
+                    resp.finish_reason, resp.content, ext.extracted_code
+                )
                 return CandidateRecord(
                     candidate_id=cid,
                     task_instance_id=task.task_instance_id,
@@ -189,6 +216,8 @@ async def run_generate(
                     extraction_status=ext.extraction_status,
                     sanitized_code=ext.sanitized_code,
                     sanitizer_applied=ext.sanitizer_applied,
+                    finish_reason=resp.finish_reason,
+                    completion_status=comp_status,
                     created_at_utc=datetime.now(UTC),
                 )
 
@@ -198,12 +227,19 @@ async def run_generate(
             write_jsonl_atomic(cand_path, [by_id[k] for k in sorted(by_id.keys())])
             continue
 
-        # Main non-thinking comparison: schedule greedy (+ sampled pool for small models)
+        # Main comparison: schedule greedy (+ sampled pool for small models)
+        eff_pool_size = locked_model.pool_size or spec.pool_size or pool_size
+        eff_max_out = (
+            locked_model.max_output_tokens
+            or spec.max_output_tokens
+            or config.budget.max_output_tokens
+        )
+        use_native_reasoning = locked_model.reasoning_mode == "native"
         jobs: list[tuple[SelectionTaskView, Literal["greedy", "sampled"], int]] = []
         for task in tasks:
             jobs.append((task, "greedy", 0))
             if is_small:
-                for sample_idx in range(pool_size):
+                for sample_idx in range(eff_pool_size):
                     jobs.append((task, "sampled", sample_idx))
 
         async def _gen_main(
@@ -212,6 +248,8 @@ async def run_generate(
             sample_idx: int,
             lm: object = locked_model,
             adp: GatewayAdapter = adapter,
+            max_out_tokens: int = eff_max_out,
+            native_reas: bool = use_native_reasoning,
         ) -> CandidateRecord:
             from nlp_eval.schemas import LockedModelEntry
 
@@ -226,9 +264,9 @@ async def run_generate(
                 messages=messages,
                 temperature=temp,
                 top_p=top_p,
-                max_tokens=config.budget.max_output_tokens,
+                max_tokens=max_out_tokens,
                 max_input_tokens=config.budget.max_input_tokens_code_gen,
-                reasoning_enabled=False,
+                reasoning_enabled=native_reas,
                 sample_idx=sample_idx,
                 cache_stage_tag=f"code_gen:{mode}",
             )
@@ -238,6 +276,10 @@ async def run_generate(
                 except GatewayAPIError as exc:
                     if not _is_policy_refusal(exc):
                         raise
+                    ref_reas_cfg: dict[str, object] = {"enabled": bool(native_reas)}
+                    if native_reas:
+                        ref_reas_cfg["mode"] = lm.reasoning_mode
+                        ref_reas_cfg["effort"] = lm.reasoning_effort or "medium"
                     refusal_key = build_cache_key(
                         CacheKeyInput(
                             gateway=lm.gateway,
@@ -248,8 +290,8 @@ async def run_generate(
                             messages=messages,
                             temperature=temp,
                             top_p=top_p,
-                            max_tokens=config.budget.max_output_tokens,
-                            reasoning_config={"enabled": False},
+                            max_tokens=max_out_tokens,
+                            reasoning_config=ref_reas_cfg,
                             sample_idx=sample_idx,
                         )
                     )
@@ -269,9 +311,14 @@ async def run_generate(
                         extraction_status="empty",
                         sanitized_code="",
                         sanitizer_applied=False,
+                        finish_reason="refusal",
+                        completion_status="policy_refusal",
                         created_at_utc=datetime.now(UTC),
                     )
             ext = extract_and_sanitize_python(resp.content)
+            comp_status = _resolve_completion_status(
+                resp.finish_reason, resp.content, ext.extracted_code
+            )
             return CandidateRecord(
                 candidate_id=cid,
                 task_instance_id=task.task_instance_id,
@@ -288,6 +335,8 @@ async def run_generate(
                 extraction_status=ext.extraction_status,
                 sanitized_code=ext.sanitized_code,
                 sanitizer_applied=ext.sanitizer_applied,
+                finish_reason=resp.finish_reason,
+                completion_status=comp_status,
                 created_at_utc=datetime.now(UTC),
             )
 

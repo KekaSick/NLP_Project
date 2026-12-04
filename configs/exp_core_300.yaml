@@ -1,0 +1,124 @@
+# Core-300 Confirmatory Study Configuration ($30 Target / $50 Emergency Ceiling)
+# Spec: docs/specs/core-study-50-usd.md
+# Status: LOCAL PREPARATION READY — PAID RUNS ON HOLD PENDING dev-24 GATE & USER APPROVAL.
+# Strictly excludes all 15 legacy pilot tasks AND all 24 disjoint dev-24 tasks.
+# Projected global cash (pilot + dev-24 + Core-300): ~$12.83 central / ~$29.44 max-cap base + 20%.
+
+experiment_id: exp-core-300-2026
+seed: 2026
+runs_dir: runs
+subset_mode: full
+
+budget:
+  # Target global cash cap <= $30.00 across legacy pilot + dev-24 + Core-300.
+  # Emergency ceiling of $50.00 applies ONLY if dev-24 proves 12k truncation > 5-10% or flex instability.
+  hard_cap_usd: 30.0
+  prior_spend_ledger_paths:
+    - runs/exp-main-2026/cost_ledger.jsonl
+    - runs/exp-dev-24-2026/cost_ledger.jsonl
+  max_input_tokens_code_gen: 1800
+  max_input_tokens_repair: 3000
+  max_repair_feedback_tokens: 400
+  max_output_tokens: 2048
+  max_output_tokens_thinking: 4096
+  max_retries: 3
+
+gateways:
+  openrouter:
+    kind: openrouter
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    timeout_seconds: 180.0
+
+models:
+  # Primary small model (Dense 9.65B / 7.17B non-emb) — carries confirmatory contrasts C1 & C2
+  - model_id: qwen3.5-9b
+    role: small_primary
+    architecture_type: dense
+    gateway: openrouter
+    model_slug: qwen/qwen3.5-9b
+    endpoint_pin: deepinfra/bf16/flex
+    quantization_pin: bf16
+    reasoning_mode: none
+    max_output_tokens: 2048
+    pool_size: 16
+    total_params: 9653104368
+    non_embedding_active_params: 7170000000
+    enable_thinking_ablation: false
+    enable_repair_ablation: false
+
+  # Secondary small model (Sparse MoE 30B / 3B active) — dense-vs-MoE & plural small-model coverage
+  - model_id: nemotron-3.5-lightning
+    role: small_secondary
+    architecture_type: moe
+    gateway: openrouter
+    model_slug: nvidia/nemotron-3.5-lightning
+    endpoint_pin: darkbloom/int4
+    quantization_pin: int4
+    reasoning_mode: none
+    max_output_tokens: 2048
+    pool_size: 16
+    total_params: 30000000000
+    non_embedding_active_params: 3000000000
+    enable_thinking_ablation: false
+    enable_repair_ablation: false
+
+  # Operational frontier single-attempt reference (N=1, native reasoning preserved at 12k cap)
+  - model_id: gpt-6.1-sol
+    role: large_frontier
+    architecture_type: frontier
+    gateway: openrouter
+    model_slug: openai/gpt-6.1-sol
+    endpoint_pin: openai/flex
+    quantization_pin: unknown
+    reasoning_mode: native
+    reasoning_effort: medium
+    max_output_tokens: 12288
+    supports_temperature: false
+    supports_top_p: false
+    enable_thinking_ablation: false
+    enable_repair_ablation: false
+
+benchmarks:
+  humaneval_plus_count: 100
+  bigcodebench_hard_paired_tasks: 100
+  bigcodebench_hard_variants:
+    - complete
+  livecodebench_per_difficulty: 34
+  livecodebench_difficulty_counts:
+    easy: 33
+    medium: 34
+    hard: 33
+  livecodebench_release: release_v6
+  # Strictly exclude all 15 legacy pilot tasks AND all 24 disjoint dev-24 tasks
+  exclude_task_ids:
+    - HumanEval/0
+    - HumanEval/1
+    - HumanEval/10
+    - HumanEval/100
+    - HumanEval/101
+    - BigCodeBench/1004
+    - BigCodeBench/1006
+    - BigCodeBench/1012
+    - BigCodeBench/1013
+    - BigCodeBench/1015
+    - "3656"
+    - "3677"
+    - "3684"
+    - "3692"
+    - "3714"
+  exclude_manifest_paths:
+    - runs/exp-dev-24-2026/selection_tasks.jsonl
+
+docker:
+  memory_limit: 4g
+  cpus: 2.0
+  pids_limit: 256
+  per_test_timeout_seconds: 10.0
+  tmpfs_size: 512m
+  require_pinned_digests: true
+  images:
+    default: python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+    selection: python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+    evalplus: python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+    bigcodebench: bigcodebench/bigcodebench-evaluate@sha256:a3cd34ec3840a49d6b7afb240f4bdd47c350bc5991043fd0a91773830f7cd405

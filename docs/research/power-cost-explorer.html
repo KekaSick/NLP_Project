@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{font-family:var(--font-sans);color:var(--foreground)}
+*{box-sizing:border-box}body{margin:0}section{margin:0 0 28px}h2{font-size:19px;line-height:1.35;margin:0 0 8px}p{font-size:13px;line-height:1.55;margin:6px 0 12px;color:var(--muted-foreground)}label,select,input{font:inherit}select{border:1px solid var(--border);border-radius:var(--radius);padding:7px;background:var(--secondary);color:var(--foreground);max-width:100%}.controls{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:13px;margin:12px 0}.legend{display:flex;gap:18px;font-size:12px;flex-wrap:wrap;margin:8px 0}.swatch{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px}.one{background:var(--chart-1)}.two{background:var(--chart-2)}.effect{display:grid;grid-template-columns:55px 1fr;gap:10px;margin:12px 0}.effect-label{font-size:14px;font-weight:650;padding-top:10px}.bars{display:grid;gap:5px}.barrow{display:grid;grid-template-columns:1fr 62px;gap:10px;align-items:center}.track{height:16px;background:var(--secondary);position:relative;border-radius:3px}.fill{height:100%;border-radius:3px;min-width:2px}.number{font-size:13px;font-variant-numeric:tabular-nums;text-align:right}.axis{display:flex;justify-content:space-between;font-size:11px;color:var(--muted-foreground);margin-left:65px;margin-right:72px}.costrow{margin:14px 0}.costtitle{font-size:13px;font-weight:600;line-height:1.45;margin-bottom:5px}.detail{font-size:12px;color:var(--muted-foreground);font-weight:400}.costrow .track{height:19px}.foot{font-size:12px;line-height:1.5;border-top:1px solid var(--border);padding-top:10px}.key{color:var(--foreground);font-weight:600}input{accent-color:var(--primary)}.callout{font-size:13px;border-left:3px solid var(--chart-2);padding:8px 12px;margin:12px 0;line-height:1.5}
+@media(max-width:450px){h2{font-size:17px}.controls{gap:8px}.number{font-size:12px}.costtitle{font-size:12px}.effect{grid-template-columns:48px 1fr}.axis{margin-left:58px}.legend{gap:10px}}
+</style></head><body>
+<section aria-label="Требуемый объём задач">
+<h2>Одного прохода достаточно при достаточном числе задач</h2>
+<p>Точный парный тест Мак-Немара, уровень значимости 5%, одно заранее выбранное основное сравнение. Столбцы показывают число независимых задач для обнаружения заданной разницы в доле решённых задач.</p>
+<div class="controls"><label for="power">Требуемая мощность:</label><select id="power"><option value="80">80%</option><option value="90">90%</option></select></div>
+<div class="legend"><span><i class="swatch one"></i>Разные результаты на 20% задач</span><span><i class="swatch two"></i>Разные результаты на 30% задач</span></div>
+<div id="tasks"></div><div class="axis"><span>0 задач</span><span id="maxTasks"></span></div>
+<p class="callout">Сейчас в протоколе <span class="key">389 уникальных задач</span>. Два варианта промпта BigCodeBench увеличивают число строк до 464, сохраняя связь внутри задачи. Указанные 20% и 30% — предположения, которые предстоит оценить.</p>
+</section>
+<section aria-label="Стоимость вариантов исследования">
+<h2>Сколько стоят варианты с одним итоговым проходом</h2>
+<p>Пул N=16 + отдельное greedy-решение + 2 вызова для собственных тестов на малую модель и задачу. Frontier получает одну попытку. Все суммы — условные сценарии API-расходов по тарифам 04.12.2026.</p>
+<div class="controls"><label for="profile">Сценарий:</label><select id="profile"><option value="0">8k выхода · flex · +5% резерв</option><option value="1" selected>8k выхода · standard · +20% резерв</option><option value="2">16k выхода · standard · +20% резерв</option><option value="3">32k выхода · standard · +20% резерв</option></select></div>
+<div class="controls"><label><input id="cal" type="checkbox" checked> Добавить 120 отдельных задач калибровки × 3 повтора основной пары</label></div>
+<div id="costs"></div>
+<p class="foot"><span class="key">Допущения:</span> выход frontier включает код и reasoning без двойного счёта; 8k/16k/32k — средняя оплаченная длина, её достаточность ещё не проверена. Включено ранее потраченных $0.254 один раз. Не включены комиссия пополнения, CPU и ручная разметка. Flex может быть недоступен. Резерв не является строгой границей расходов при всех повторах запросов.</p>
+<p class="foot">660 задач рассчитаны на эффект 5 п.п. при доле разных результатов 20%; 1000 — на 5 п.п. при 20–30% для <span class="key">одного основного сравнения</span>. На 2400 задачах разница 3 п.п. обнаруживается с мощностью 90% при 20% и 75% при 30%. Одновременные подтверждающие выводы о нескольких моделях требуют поправки и большего объёма задач. Все модели и режимы пока предложены; полный прогон отложен.</p>
+</section>
+<script>
+const requirements={
+80:[[10,168,249],[5,658,975],[3,1800,2677],[2,4016,5980]],
+90:[[10,215,325],[5,867,1291],[3,2388,3560],[2,5340,7971]]
+};
+const designs=[
+{name:"660 задач · 1 малая + Neon",detail:"Минимальный фокусный: 5 п.п. при 20% разных результатов",main:[45.1946,100.7187,200.6691,390.7491],cal:[24.4629,54.7272,109.188,212.868]},
+{name:"1000 задач · 1 малая + Neon",detail:"Один основной контраст; более осторожный сценарий 20–30%",main:[68.346,152.4735,303.9135,591.9135],cal:[24.4629,54.7272,109.188,212.868]},
+{name:"1000 задач · 2 малые + Sol",detail:"Две малые: 9B и 70B; дополнительно repair на основной",main:[56.7772,115.0438,225.8465,417.8465],cal:[16.7706,37.1448,73.98,143.1]},
+{name:"1000 задач · 3 малые + Sol и Neon",detail:"Широкая линейка; мощность 5 п.п. зависит от числа основных контрастов",main:[123.4572,266.899,528.5945,1008.5945],cal:[16.7706,37.1448,73.98,143.1]},
+{name:"2400 задач · 3 малые + Sol и Neon",detail:"Разница 3 п.п.: 90% мощности при 20% разных результатов и 1 контрасте",main:[294.1632,637.6609,1264.1415,2416.1415],cal:[16.7706,37.1448,73.98,143.1]}
+];
+const fmt=n=>new Intl.NumberFormat("ru-RU").format(n);
+function taskChart(){
+ const rows=requirements[document.getElementById("power").value]; const max=Math.ceil(Math.max(...rows.map(x=>x[2]))/1000)*1000;
+ document.getElementById("tasks").innerHTML=rows.map(([d,a,b])=>'<div class="effect"><div class="effect-label">'+d+' п.п.</div><div class="bars">'+[a,b].map((n,i)=>'<div class="barrow"><div class="track"><div class="fill '+(i?'two':'one')+'" style="width:'+100*n/max+'%"></div></div><div class="number">'+fmt(n)+'</div></div>').join("")+'</div></div>').join("");
+ document.getElementById("maxTasks").textContent=fmt(max)+" задач";
+}
+function costChart(){
+ const p=+document.getElementById("profile").value; const add=document.getElementById("cal").checked; const values=designs.map(d=>d.main[p]+(add?d.cal[p]:0)); const max=Math.max(...values);
+ document.getElementById("costs").innerHTML=designs.map((d,i)=>'<div class="costrow"><div class="costtitle">'+d.name+'<div class="detail">'+d.detail+'</div></div><div class="barrow"><div class="track"><div class="fill one" style="width:'+100*values[i]/max+'%"></div></div><div class="number">$'+fmt(Math.round(values[i]))+'</div></div></div>').join("");
+}
+document.getElementById("power").addEventListener("change",taskChart);
+document.getElementById("profile").addEventListener("change",costChart);
+document.getElementById("cal").addEventListener("change",costChart);
+taskChart();costChart();
+</script></body></html>

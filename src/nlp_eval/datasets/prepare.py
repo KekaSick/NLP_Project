@@ -24,7 +24,20 @@ from nlp_eval.datasets.selection import (
 from nlp_eval.gateways.adapter import estimate_rendered_messages_tokens
 from nlp_eval.generation.prompts import build_code_messages
 from nlp_eval.schemas import ContainersLock, DatasetsLock, LockedBenchmarkEntry
-from nlp_eval.storage import write_json_atomic, write_jsonl_atomic
+from nlp_eval.storage import read_jsonl, write_json_atomic, write_jsonl_atomic
+
+
+def _collect_excluded_task_ids(config: ExperimentConfig) -> set[str]:
+    """Collect excluded task_ids from explicit config list and prior selection manifests."""
+    excluded: set[str] = {str(tid) for tid in config.benchmarks.exclude_task_ids}
+    for manifest_path in config.benchmarks.exclude_manifest_paths:
+        if not manifest_path.exists():
+            raise FileNotFoundError(
+                f"Configured exclude_manifest_paths entry does not exist: {manifest_path}"
+            )
+        prior_views = read_jsonl(manifest_path, SelectionTaskView)
+        excluded.update(v.task_id for v in prior_views)
+    return excluded
 
 
 @dataclass(frozen=True)
@@ -66,16 +79,32 @@ def _materialize_datasets(
     enforce_input_cap: bool = True,
 ) -> PreparedDatasetsReport:
     """Stratify, isolate, validate token caps, and atomically lock all 3 benchmarks."""
+    excluded_ids = _collect_excluded_task_ids(config)
+    he_filtered = [r for r in he_raw if str(r["task_id"]) not in excluded_ids]
+    bcb_filtered = [r for r in bcb_raw if str(r["task_id"]) not in excluded_ids]
+    lcb_filtered = [r for r in lcb_raw if str(r["question_id"]) not in excluded_ids]
+
     sel_adapter = SelectionTestAdapter()
-    he_sel = sel_adapter.build_humaneval_plus(he_raw)[: config.benchmarks.humaneval_plus_count]
+    he_all = sel_adapter.build_humaneval_plus(he_filtered)
+    if len(he_all) < config.benchmarks.humaneval_plus_count:
+        raise ValueError(
+            f"HumanEval+ has only {len(he_all)} non-excluded tasks, "
+            f"need {config.benchmarks.humaneval_plus_count}"
+        )
+    he_sel = he_all[: config.benchmarks.humaneval_plus_count]
+
+    bcb_variants = tuple(config.benchmarks.bigcodebench_hard_variants)
     bcb_sel = sel_adapter.build_bigcodebench_hard_paired(
-        bcb_raw,
+        bcb_filtered,
         paired_count=config.benchmarks.bigcodebench_hard_paired_tasks,
+        variants=bcb_variants,
         seed=config.seed,
     )
+    lcb_counts = config.benchmarks.effective_lcb_counts()
     lcb_sel = sel_adapter.build_livecodebench(
-        lcb_raw,
+        lcb_filtered,
         per_difficulty=config.benchmarks.livecodebench_per_difficulty,
+        difficulty_counts=dict(lcb_counts),
         seed=config.seed,
     )
 
@@ -84,9 +113,11 @@ def _materialize_datasets(
         _check_input_token_caps(all_selection, config.budget.max_input_tokens_code_gen)
 
     held_loader = HeldOutDatasetLoader()
-    he_held = held_loader.build_humaneval_plus(he_raw, {v.task_id for v in he_sel})
-    bcb_held = held_loader.build_bigcodebench_hard_paired(bcb_raw, {v.task_id for v in bcb_sel})
-    lcb_held = held_loader.build_livecodebench(lcb_raw, {v.task_id for v in lcb_sel})
+    he_held = held_loader.build_humaneval_plus(he_filtered, {v.task_id for v in he_sel})
+    bcb_held = held_loader.build_bigcodebench_hard_paired(
+        bcb_filtered, {v.task_id for v in bcb_sel}, variants=bcb_variants
+    )
+    lcb_held = held_loader.build_livecodebench(lcb_filtered, {v.task_id for v in lcb_sel})
     all_heldout: list[HeldOutTaskRecord] = [*he_held, *bcb_held, *lcb_held]
 
     def coverage(views: list[SelectionTaskView]) -> float:
@@ -179,10 +210,14 @@ def prepare_datasets_live(
     """Download pinned live benchmarks and materialize isolated manifests."""
     he_raw, he_rev = fetch_humaneval_plus_live(cache_dir, client=http_client)
     bcb_raw, bcb_rev = fetch_bigcodebench_hard_live(cache_dir, client=http_client)
+    lcb_counts = config.benchmarks.effective_lcb_counts()
+    excluded_ids = _collect_excluded_task_ids(config)
     lcb_raw, lcb_rev = fetch_livecodebench_live(
         cache_dir,
         release=config.benchmarks.livecodebench_release,
-        per_difficulty=config.benchmarks.livecodebench_per_difficulty,
+        per_difficulty=max(lcb_counts.values()) if lcb_counts else 0,
+        difficulty_counts=dict(lcb_counts),
+        exclude_task_ids=excluded_ids,
         client=http_client,
     )
     return _materialize_datasets(

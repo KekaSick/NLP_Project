@@ -89,6 +89,8 @@ class HeldOutDatasetLoader:
         self,
         raw_rows: Sequence[dict[str, Any]],
         selected_task_ids: set[str],
+        *,
+        variants: Sequence[Literal["instruct", "complete"]] = ("instruct", "complete"),
     ) -> list[HeldOutTaskRecord]:
         records: list[HeldOutTaskRecord] = []
         for row in sorted(raw_rows, key=lambda r: str(r["task_id"])):
@@ -97,7 +99,7 @@ class HeldOutDatasetLoader:
                 continue
             entry_point = str(row.get("entry_point", "task_func"))
             test_code = str(row["test"])
-            for variant in ("instruct", "complete"):
+            for variant in variants:
                 records.append(
                     HeldOutTaskRecord(
                         task_instance_id=f"bigcodebench_hard:{tid}:{variant}",

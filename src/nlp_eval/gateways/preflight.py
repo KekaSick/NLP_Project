@@ -7,7 +7,12 @@ from typing import Any
 
 from nlp_eval.config import ExperimentConfig, ModelSpec
 from nlp_eval.gateways.adapter import GatewayAdapter, GatewayRequest
-from nlp_eval.gateways.budget import AtomicBudgetLedger, BudgetExceededError, compute_usd
+from nlp_eval.gateways.budget import (
+    AtomicBudgetLedger,
+    BudgetExceededError,
+    compute_usd,
+    load_prior_cash_spend_usd,
+)
 from nlp_eval.gateways.cache import ResponseCache
 from nlp_eval.schemas import (
     ApiProtocol,
@@ -129,6 +134,26 @@ def _detect_protocol_and_reasoning(
     )
 
 
+def _detect_sampling_param_support(
+    entry: dict[str, Any],
+    spec: ModelSpec,
+    gateway_kind: str,
+) -> tuple[bool, bool]:
+    """Detect whether temperature and top_p are supported by the endpoint."""
+    supported_params = entry.get("supported_parameters")
+    if gateway_kind == "openrouter" and isinstance(supported_params, list):
+        detected_temp = "temperature" in supported_params
+        detected_top_p = "top_p" in supported_params
+    else:
+        detected_temp = True
+        detected_top_p = True
+    supports_temp = (
+        spec.supports_temperature if spec.supports_temperature is not None else detected_temp
+    )
+    supports_top_p = spec.supports_top_p if spec.supports_top_p is not None else detected_top_p
+    return supports_temp, supports_top_p
+
+
 def _extract_thinking_compliance(
     non_think_resp_content: str,
     non_think_reasoning_tokens: int,
@@ -152,20 +177,23 @@ def _extract_thinking_compliance(
 def project_experiment_budget(
     config: ExperimentConfig,
     locked_models: list[LockedModelEntry],
+    *,
+    prior_cash_usd: float = 0.0,
 ) -> tuple[list[BudgetLineItem], float, float]:
-    """Compute expected and mathematically bounded worst-case USD spend."""
+    """Compute expected and max-cap base-call USD spend (+20% contingency + prior cash)."""
     b = config.benchmarks
+    bcb_variants = len(b.bigcodebench_hard_variants)
+    lcb_counts = b.effective_lcb_counts()
+    lcb_tasks = sum(lcb_counts.values())
     total_tasks = (
         b.humaneval_plus_count
-        + 2 * b.bigcodebench_hard_paired_tasks
-        + 3 * b.livecodebench_per_difficulty
+        + bcb_variants * b.bigcodebench_hard_paired_tasks
+        + lcb_tasks
     )
-    native_visible_upper = (
-        b.humaneval_plus_count
-        + b.bigcodebench_hard_paired_tasks
-        + 3 * b.livecodebench_per_difficulty
+    bcb_complete_count = (
+        b.bigcodebench_hard_paired_tasks if "complete" in b.bigcodebench_hard_variants else 0
     )
-    lcb_tasks = 3 * b.livecodebench_per_difficulty
+    native_visible_upper = b.humaneval_plus_count + bcb_complete_count + lcb_tasks
     bud = config.budget
     items: list[BudgetLineItem] = []
 
@@ -178,21 +206,20 @@ def project_experiment_budget(
         eff_out_rate = (
             0.0 if model.billing_mode == "subscription_quota" else model.output_usd_per_1m
         )
-        run_repair = bool(
-            spec.enable_repair_ablation
-            or model.enable_repair_ablation
-            or model.role == "small_primary"
-        )
+        eff_max_out = model.max_output_tokens or spec.max_output_tokens or bud.max_output_tokens
+        eff_pool_size = model.pool_size or spec.pool_size or 16
+        run_repair = bool(spec.repair_ablation_enabled() and model.enable_repair_ablation)
         if is_small:
-            # 1 greedy + 16 sampled + 2 test-gen = 19 calls/task
-            calls = 19 * total_tasks
-            exp_in = total_tasks * (17 * 700 + 2 * 900)
-            exp_out = total_tasks * (17 * 600 + 2 * 700)
+            # 1 greedy + pool_size sampled + 2 test-gen
+            gen_calls = 1 + eff_pool_size
+            calls = (gen_calls + 2) * total_tasks
+            exp_in = total_tasks * (gen_calls * 700 + 2 * 900)
+            exp_out = total_tasks * (gen_calls * 600 + 2 * 700)
             wc_in = calls * bud.max_input_tokens_code_gen
-            wc_out = calls * bud.max_output_tokens
+            wc_out = calls * eff_max_out
             items.append(
                 BudgetLineItem(
-                    label=f"{model.model_id} (N=1+16 + self-tests)",
+                    label=f"{model.model_id} (N=1+{eff_pool_size} + self-tests)",
                     expected_usd=compute_usd(exp_in, exp_out, eff_in_rate, eff_out_rate),
                     worst_case_usd=compute_usd(wc_in, wc_out, eff_in_rate, eff_out_rate),
                 )
@@ -213,7 +240,7 @@ def project_experiment_budget(
                         ),
                         worst_case_usd=compute_usd(
                             wc_rep_calls * bud.max_input_tokens_repair,
-                            wc_rep_calls * bud.max_output_tokens,
+                            wc_rep_calls * eff_max_out,
                             eff_in_rate,
                             eff_out_rate,
                         ),
@@ -221,10 +248,15 @@ def project_experiment_budget(
                 )
         else:
             exp_in = total_tasks * 700
-            exp_out = total_tasks * 700
+            exp_out_per_call = (
+                max(700, eff_max_out // 2) if model.reasoning_mode == "native" else 700
+            )
+            exp_out = total_tasks * exp_out_per_call
             wc_in = total_tasks * bud.max_input_tokens_code_gen
-            wc_out = total_tasks * bud.max_output_tokens
+            wc_out = total_tasks * eff_max_out
             suffix = " [subscription quota]" if model.billing_mode == "subscription_quota" else ""
+            if model.reasoning_mode == "native":
+                suffix += f" [native {eff_max_out} cap]"
             items.append(
                 BudgetLineItem(
                     label=f"{model.model_id} (N=1 baseline){suffix}",
@@ -262,7 +294,19 @@ def project_experiment_budget(
             worst_case_usd=core_worst * reserve_factor,
         )
     )
-    return items, core_expected * (1.0 + reserve_factor), core_worst * (1.0 + reserve_factor)
+    if prior_cash_usd > 0.0:
+        items.append(
+            BudgetLineItem(
+                label="Prior reconciled cash spend (existing ledgers)",
+                expected_usd=prior_cash_usd,
+                worst_case_usd=prior_cash_usd,
+            )
+        )
+    return (
+        items,
+        prior_cash_usd + core_expected * (1.0 + reserve_factor),
+        prior_cash_usd + core_worst * (1.0 + reserve_factor),
+    )
 
 
 async def run_preflight(
@@ -280,6 +324,7 @@ async def run_preflight(
         ledger = AtomicBudgetLedger(
             hard_cap_usd=config.budget.hard_cap_usd,
             ledger_path=run_dir / "cost_ledger.jsonl",
+            prior_ledger_paths=config.budget.prior_spend_ledger_paths,
         )
         for gw_name, gw_cfg in config.gateways.items():
             adapters[gw_name] = GatewayAdapter(
@@ -315,6 +360,9 @@ async def run_preflight(
         proto, api_base, supports_reasoning, off_mode = _detect_protocol_and_reasoning(
             cat_entry, spec, gw_cfg.kind
         )
+        supports_temp, supports_top_p = _detect_sampling_param_support(
+            cat_entry, spec, gw_cfg.kind
+        )
 
         provisional = LockedModelEntry(
             model_id=spec.model_id,
@@ -329,11 +377,15 @@ async def run_preflight(
             api_protocol=proto,
             api_base_url=api_base,
             supports_reasoning_param=supports_reasoning,
+            supports_temperature=supports_temp,
+            supports_top_p=supports_top_p,
+            reasoning_mode=spec.reasoning_mode,
+            reasoning_effort=spec.reasoning_effort,
             reasoning_off_mode=off_mode,
+            max_output_tokens=spec.max_output_tokens,
+            pool_size=spec.pool_size,
             billing_mode=spec.billing_mode,
-            enable_repair_ablation=bool(
-                spec.enable_repair_ablation or spec.role == "small_primary"
-            ),
+            enable_repair_ablation=spec.repair_ablation_enabled(),
             total_params=spec.total_params,
             non_embedding_active_params=spec.non_embedding_active_params,
             input_usd_per_1m=in_rate,
@@ -341,26 +393,43 @@ async def run_preflight(
             thinking_compliance="unverified_telemetry",
         )
 
-        probe_resp = await adapter.complete(
-            GatewayRequest(
-                model=provisional,
-                stage="preflight",
-                messages=PROBE_MESSAGES,
-                temperature=0.0,
-                top_p=1.0,
-                max_tokens=128,
-                max_input_tokens=config.budget.max_input_tokens_code_gen,
-                reasoning_enabled=False,
-                sample_idx=0,
-                cache_stage_tag="preflight:non_thinking",
+        if spec.reasoning_mode == "native":
+            await adapter.complete(
+                GatewayRequest(
+                    model=provisional,
+                    stage="preflight",
+                    messages=PROBE_MESSAGES,
+                    temperature=0.0,
+                    top_p=1.0,
+                    max_tokens=256,
+                    max_input_tokens=config.budget.max_input_tokens_code_gen,
+                    reasoning_enabled=True,
+                    sample_idx=0,
+                    cache_stage_tag="preflight:native_reasoning",
+                )
             )
-        )
-        compliance = _extract_thinking_compliance(
-            non_think_resp_content=probe_resp.content,
-            non_think_reasoning_tokens=probe_resp.cost_record.reasoning_tokens,
-            non_think_reasoning_text=probe_resp.reasoning_content,
-            raw_usage=probe_resp.raw_response,
-        )
+            compliance: ThinkingCompliance = "not_applicable"
+        else:
+            probe_resp = await adapter.complete(
+                GatewayRequest(
+                    model=provisional,
+                    stage="preflight",
+                    messages=PROBE_MESSAGES,
+                    temperature=0.0,
+                    top_p=1.0,
+                    max_tokens=128,
+                    max_input_tokens=config.budget.max_input_tokens_code_gen,
+                    reasoning_enabled=False,
+                    sample_idx=0,
+                    cache_stage_tag="preflight:non_thinking",
+                )
+            )
+            compliance = _extract_thinking_compliance(
+                non_think_resp_content=probe_resp.content,
+                non_think_reasoning_tokens=probe_resp.cost_record.reasoning_tokens,
+                non_think_reasoning_text=probe_resp.reasoning_content,
+                raw_usage=probe_resp.raw_response,
+            )
 
         if spec.enable_thinking_ablation:
             await adapter.complete(
@@ -380,7 +449,12 @@ async def run_preflight(
 
         locked_entries.append(provisional.model_copy(update={"thinking_compliance": compliance}))
 
-    line_items, expected_total, worst_total = project_experiment_budget(config, locked_entries)
+    prior_cash = load_prior_cash_spend_usd(
+        [*config.budget.prior_spend_ledger_paths, run_dir / "cost_ledger.jsonl"]
+    )
+    line_items, expected_total, worst_total = project_experiment_budget(
+        config, locked_entries, prior_cash_usd=prior_cash
+    )
     if worst_total > config.budget.hard_cap_usd + 1e-12:
         raise BudgetExceededError(
             f"Projected worst-case spend (${worst_total:.2f}) exceeds hard_cap_usd "

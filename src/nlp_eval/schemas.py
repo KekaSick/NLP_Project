@@ -11,6 +11,10 @@ GatewayKind = Literal["opencode", "openrouter", "custom"]
 ArchitectureType = Literal["dense", "moe", "frontier"]
 ApiProtocol = Literal["chat_completions", "responses", "anthropic_messages"]
 ReasoningOffMode = Literal["openrouter_exclude", "effort_none", "anthropic_disabled", "omit"]
+ReasoningMode = Literal["none", "native"]
+ReasoningEffort = Literal["low", "medium", "high", "max"]
+FinishReason = Literal["stop", "length", "content_filter", "refusal", "other"]
+CompletionStatus = Literal["ok", "policy_refusal", "empty_completion", "truncated_completion"]
 BillingMode = Literal["per_token", "subscription_quota"]
 ModelRole = Literal[
     "small_primary",
@@ -64,7 +68,13 @@ class LockedModelEntry(StrictModel):
     api_protocol: ApiProtocol = "chat_completions"
     api_base_url: str | None = None
     supports_reasoning_param: bool = True
+    supports_temperature: bool = True
+    supports_top_p: bool = True
+    reasoning_mode: ReasoningMode = "none"
+    reasoning_effort: ReasoningEffort | None = None
     reasoning_off_mode: ReasoningOffMode = "openrouter_exclude"
+    max_output_tokens: int | None = Field(default=None, gt=0)
+    pool_size: int | None = Field(default=None, gt=0)
     billing_mode: BillingMode = "per_token"
     enable_repair_ablation: bool = False
     total_params: int | None = Field(default=None, gt=0)
@@ -161,6 +171,8 @@ class CandidateRecord(StrictModel):
     extraction_status: Literal["ok", "fenced", "raw_fallback", "empty", "syntax_error"]
     sanitized_code: str
     sanitizer_applied: bool = False
+    finish_reason: FinishReason = "stop"
+    completion_status: CompletionStatus = "ok"
     created_at_utc: datetime
 
 
@@ -289,8 +301,10 @@ class CostRecord(StrictModel):
     cache_key: str = Field(pattern=r"^[0-9a-f]{64}$")
     model_id: str = Field(min_length=1)
     gateway: GatewayKind
+    billing_mode: BillingMode = "per_token"
     stage: CostStage
     cache_stage_tag: str | None = None
+    attempt_idx: int = Field(default=0, ge=0)
     prompt_tokens: int = Field(ge=0)
     completion_tokens: int = Field(ge=0)
     reasoning_tokens: int = Field(default=0, ge=0)

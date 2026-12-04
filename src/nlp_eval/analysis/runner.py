@@ -12,6 +12,7 @@ from nlp_eval.analysis.metrics import (
     cluster_bootstrap_ci,
     cluster_bootstrap_paired_diff,
     dual_denominator_accuracy,
+    exact_mcnemar_test,
     repair_accuracy_at_budgets,
     subset_failure_decomposition,
 )
@@ -531,8 +532,60 @@ def run_analysis(
                         }
                     )
 
-    # 4. Paired cluster-bootstrap contrasts (Fix #10: Complete - Instruct and small@N - large@1)
+    # 4. Paired cluster-bootstrap contrasts + exact McNemar counts/p-values on binary pairs
     paired_contrast_rows: list[dict[str, Any]] = []
+
+    def _binary_mcnemar_fields(diffs_map: dict[str, list[float]]) -> dict[str, Any]:
+        """Compute exact McNemar (n10, n01, p) for single-variant binary diffs in {-1, 0, 1}."""
+        n10 = 0
+        n01 = 0
+        for vals in diffs_map.values():
+            if len(vals) != 1:
+                return {"n10": "", "n01": "", "exact_mcnemar_p": ""}
+            d = vals[0]
+            if abs(d - 1.0) < 1e-9:
+                n10 += 1
+            elif abs(d + 1.0) < 1e-9:
+                n01 += 1
+            elif abs(d) < 1e-9:
+                continue
+            else:
+                return {"n10": "", "n01": "", "exact_mcnemar_p": ""}
+        return {
+            "n10": n10,
+            "n01": n01,
+            "exact_mcnemar_p": round(exact_mcnemar_test(n10, n01), 6),
+        }
+
+    # (a0) Small@N (codet_sqrt) - Same-Small@1 (greedy) paired contrasts (Core C1)
+    for (m_id, reg, pol, n_b), small_map in sorted(method_inst_scores.items()):
+        if pol != "codet_sqrt":
+            continue
+        greedy_map = single_inst_scores.get((m_id, "greedy"), {})
+        if not greedy_map:
+            continue
+        diffs_sg: dict[str, list[float]] = defaultdict(list)
+        for iid, s_score in small_map.items():
+            if iid in greedy_map and iid in tasks_by_id:
+                diffs_sg[tasks_by_id[iid].task_id].append(s_score - greedy_map[iid])
+        if diffs_sg:
+            d_mean, d_lo, d_hi = cluster_bootstrap_paired_diff(
+                diffs_sg, b_tasks=b_tasks, seed=config.seed
+            )
+            paired_contrast_rows.append(
+                {
+                    "contrast": "small_at_n_minus_small_greedy",
+                    "arch_pair": arch_by_model.get(m_id, "dense"),
+                    "lhs": f"{m_id}:{reg}:{pol}:N={n_b}",
+                    "rhs": f"{m_id}:greedy:N=1",
+                    "mean_diff": round(d_mean, 4),
+                    "ci95_low": round(d_lo, 4),
+                    "ci95_high": round(d_hi, 4),
+                    "paired_tasks": len(diffs_sg),
+                    **_binary_mcnemar_fields(diffs_sg),
+                }
+            )
+
     # (a) BigCodeBench-Hard Complete - Instruct paired contrast
     for (m_id, reg, pol, n_b), inst_map in sorted(method_inst_scores.items()):
         diffs_bcb: dict[str, list[float]] = {}
@@ -558,6 +611,7 @@ def run_analysis(
                     "ci95_low": round(d_lo, 4),
                     "ci95_high": round(d_hi, 4),
                     "paired_tasks": len(diffs_bcb),
+                    **_binary_mcnemar_fields(diffs_bcb),
                 }
             )
 
@@ -593,6 +647,7 @@ def run_analysis(
                         "ci95_low": round(d_lo, 4),
                         "ci95_high": round(d_hi, 4),
                         "paired_tasks": len(diffs_sl),
+                        **_binary_mcnemar_fields(diffs_sl),
                     }
                 )
 
@@ -633,6 +688,7 @@ def run_analysis(
                             "ci95_low": round(d_lo, 4),
                             "ci95_high": round(d_hi, 4),
                             "paired_tasks": len(diffs_md),
+                            **_binary_mcnemar_fields(diffs_md),
                         }
                     )
 
@@ -662,6 +718,7 @@ def run_analysis(
                     "ci95_low": round(d_lo, 4),
                     "ci95_high": round(d_hi, 4),
                     "paired_tasks": len(diffs_tg),
+                    **_binary_mcnemar_fields(diffs_tg),
                 }
             )
         for reg in ("self_generated", "combined"):
@@ -686,6 +743,7 @@ def run_analysis(
                         "ci95_low": round(d_lo, 4),
                         "ci95_high": round(d_hi, 4),
                         "paired_tasks": len(diffs_bt),
+                        **_binary_mcnemar_fields(diffs_bt),
                     }
                 )
 

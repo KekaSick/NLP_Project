@@ -185,17 +185,21 @@ def stratify_livecodebench_tasks(
     raw_tasks: Sequence[dict[str, Any]],
     *,
     per_difficulty: int = 50,
+    difficulty_counts: dict[str, int] | None = None,
     seed: int = 2026,
 ) -> list[dict[str, Any]]:
-    """Select per_difficulty Easy/Medium/Hard tasks prioritizing newest contest_date."""
+    """Select Easy/Medium/Hard tasks prioritizing newest contest_date."""
     rng = random.Random(seed)
     selected: list[dict[str, Any]] = []
     for diff in ("easy", "medium", "hard"):
+        need = int(difficulty_counts[diff]) if difficulty_counts is not None else per_difficulty
+        if need <= 0:
+            continue
         bucket = [r for r in raw_tasks if str(r.get("difficulty", "")).lower() == diff]
-        if len(bucket) < per_difficulty:
+        if len(bucket) < need:
             raise ValueError(
                 f"LiveCodeBench difficulty={diff!r} has only {len(bucket)} tasks, "
-                f"need {per_difficulty}"
+                f"need {need}"
             )
         # Group by contest_date descending; shuffle deterministically within tie dates
         by_date: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -206,7 +210,7 @@ def stratify_livecodebench_tasks(
             group = by_date[dt]
             rng.shuffle(group)
             ordered.extend(group)
-        selected.extend(ordered[:per_difficulty])
+        selected.extend(ordered[:need])
     return sorted(selected, key=lambda r: (str(r.get("difficulty", "")), str(r["question_id"])))
 
 
@@ -296,6 +300,7 @@ class SelectionTestAdapter:
         raw_rows: Sequence[dict[str, Any]],
         *,
         paired_count: int = 75,
+        variants: Sequence[Literal["instruct", "complete"]] = ("instruct", "complete"),
         seed: int = 2026,
     ) -> list[SelectionTaskView]:
         chosen = stratify_bigcodebench_tasks(raw_rows, paired_count=paired_count, seed=seed)
@@ -305,45 +310,47 @@ class SelectionTestAdapter:
             entry_point = str(row.get("entry_point", "task_func"))
             libs = parse_bigcodebench_libs(row.get("libs", "[]"))
 
-            # Variant 1: Instruct (0 native visible tests by design)
-            instruct_id = f"bigcodebench_hard:{task_id}:instruct"
-            views.append(
-                SelectionTaskView(
-                    task_instance_id=instruct_id,
-                    task_id=task_id,
-                    benchmark="bigcodebench_hard",
-                    variant="instruct",
-                    prompt=str(row["instruct_prompt"]),
-                    entry_point=entry_point,
-                    starter_code=str(row.get("code_prompt", "")),
-                    execution_mode="python_test",
-                    libs=libs,
-                    native_visible_tests=[],
-                    visible_tests_count=0,
-                    visible_parse_status="empty",
+            if "instruct" in variants:
+                # Variant 1: Instruct (0 native visible tests by design)
+                instruct_id = f"bigcodebench_hard:{task_id}:instruct"
+                views.append(
+                    SelectionTaskView(
+                        task_instance_id=instruct_id,
+                        task_id=task_id,
+                        benchmark="bigcodebench_hard",
+                        variant="instruct",
+                        prompt=str(row["instruct_prompt"]),
+                        entry_point=entry_point,
+                        starter_code=str(row.get("code_prompt", "")),
+                        execution_mode="python_test",
+                        libs=libs,
+                        native_visible_tests=[],
+                        visible_tests_count=0,
+                        visible_parse_status="empty",
+                    )
                 )
-            )
 
-            # Variant 2: Complete (PEP257 docstring with >>> examples)
-            complete_id = f"bigcodebench_hard:{task_id}:complete"
-            complete_prompt = str(row["complete_prompt"])
-            visible_tests, status = parse_doctest_visible_tests(complete_prompt, complete_id)
-            views.append(
-                SelectionTaskView(
-                    task_instance_id=complete_id,
-                    task_id=task_id,
-                    benchmark="bigcodebench_hard",
-                    variant="complete",
-                    prompt=complete_prompt,
-                    entry_point=entry_point,
-                    starter_code=complete_prompt,
-                    execution_mode="python_test",
-                    libs=libs,
-                    native_visible_tests=visible_tests,
-                    visible_tests_count=len(visible_tests),
-                    visible_parse_status=status,
+            if "complete" in variants:
+                # Variant 2: Complete (PEP257 docstring with >>> examples)
+                complete_id = f"bigcodebench_hard:{task_id}:complete"
+                complete_prompt = str(row["complete_prompt"])
+                visible_tests, status = parse_doctest_visible_tests(complete_prompt, complete_id)
+                views.append(
+                    SelectionTaskView(
+                        task_instance_id=complete_id,
+                        task_id=task_id,
+                        benchmark="bigcodebench_hard",
+                        variant="complete",
+                        prompt=complete_prompt,
+                        entry_point=entry_point,
+                        starter_code=complete_prompt,
+                        execution_mode="python_test",
+                        libs=libs,
+                        native_visible_tests=visible_tests,
+                        visible_tests_count=len(visible_tests),
+                        visible_parse_status=status,
+                    )
                 )
-            )
         return views
 
     def build_livecodebench(
@@ -351,9 +358,15 @@ class SelectionTestAdapter:
         raw_rows: Sequence[dict[str, Any]],
         *,
         per_difficulty: int = 50,
+        difficulty_counts: dict[str, int] | None = None,
         seed: int = 2026,
     ) -> list[SelectionTaskView]:
-        chosen = stratify_livecodebench_tasks(raw_rows, per_difficulty=per_difficulty, seed=seed)
+        chosen = stratify_livecodebench_tasks(
+            raw_rows,
+            per_difficulty=per_difficulty,
+            difficulty_counts=difficulty_counts,
+            seed=seed,
+        )
         views: list[SelectionTaskView] = []
         for row in chosen:
             qid = str(row["question_id"])

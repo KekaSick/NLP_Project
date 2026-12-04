@@ -1,0 +1,42 @@
+[project]
+name = "nlp-eval"
+version = "0.1.0"
+description = "Reproducible evaluation pipeline for What Small Coding Models Can and Cannot Do"
+readme = "AGENTS.md"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "pydantic>=2.10,<3",
+    "pyyaml>=6.0,<7",
+    "typer>=0.15,<1",
+]
+
+[project.scripts]
+nlp-eval = "nlp_eval.cli:app"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3,<9",
+    "ruff>=0.9,<1",
+]
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/nlp_eval"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers"
+markers = [
+    "docker: integration tests that execute containers via Docker Desktop",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

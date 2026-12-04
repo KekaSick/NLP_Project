@@ -7,7 +7,8 @@ from typing import Any
 
 from nlp_eval.config import ExperimentConfig, ModelSpec
 from nlp_eval.gateways.adapter import GatewayAdapter, GatewayRequest
-from nlp_eval.gateways.budget import BudgetExceededError, compute_usd
+from nlp_eval.gateways.budget import AtomicBudgetLedger, BudgetExceededError, compute_usd
+from nlp_eval.gateways.cache import ResponseCache
 from nlp_eval.schemas import LockedModelEntry, ModelsLock, ThinkingCompliance
 from nlp_eval.storage import write_json_atomic
 
@@ -39,13 +40,21 @@ class PreflightReport:
     hard_cap_usd: float
 
 
-def _parse_catalog_rates(entry: dict[str, Any]) -> tuple[float, float]:
+def _parse_catalog_rates(entry: dict[str, Any], spec: ModelSpec) -> tuple[float, float]:
     pricing = entry.get("pricing") or {}
     if "prompt" in pricing and "completion" in pricing:
         return float(pricing["prompt"]) * 1_000_000.0, float(pricing["completion"]) * 1_000_000.0
     if "input_usd_per_1m" in pricing and "output_usd_per_1m" in pricing:
         return float(pricing["input_usd_per_1m"]), float(pricing["output_usd_per_1m"])
-    raise ValueError(f"Catalog entry for {entry.get('id')!r} does not contain token pricing")
+    if (
+        spec.fallback_input_usd_per_1m is not None
+        and spec.fallback_output_usd_per_1m is not None
+    ):
+        return float(spec.fallback_input_usd_per_1m), float(spec.fallback_output_usd_per_1m)
+    raise ValueError(
+        f"Catalog entry for {entry.get('id')!r} omits token pricing and no "
+        "fallback_input_usd_per_1m/fallback_output_usd_per_1m was configured"
+    )
 
 
 def _extract_thinking_compliance(
@@ -185,13 +194,24 @@ async def run_preflight(
     *,
     adapters_by_gateway: dict[str, GatewayAdapter] | None = None,
 ) -> PreflightReport:
-    """Query catalogs, run 128-token probes, write models.lock.json, and verify budget cap."""
+    """Query catalogs, run budgeted/cached 128-token probes, verify budget, then lock."""
+    run_dir = Path(config.runs_dir) / config.experiment_id
     adapters: dict[str, GatewayAdapter] = {}
     if adapters_by_gateway is not None:
         adapters = dict(adapters_by_gateway)
     else:
+        cache = ResponseCache(run_dir / "cache.sqlite3")
+        ledger = AtomicBudgetLedger(
+            hard_cap_usd=config.budget.hard_cap_usd,
+            ledger_path=run_dir / "cost_ledger.jsonl",
+        )
         for gw_name, gw_cfg in config.gateways.items():
-            adapters[gw_name] = GatewayAdapter(gw_cfg, max_retries=config.budget.max_retries)
+            adapters[gw_name] = GatewayAdapter(
+                gw_cfg,
+                cache=cache,
+                budget_ledger=ledger,
+                max_retries=config.budget.max_retries,
+            )
 
     catalogs: dict[str, dict[str, dict[str, Any]]] = {}
     for gw_name, adapter in adapters.items():
@@ -206,7 +226,7 @@ async def run_preflight(
             raise ValueError(
                 f"Model slug {spec.model_slug!r} not found in gateway {spec.gateway!r} catalog"
             )
-        in_rate, out_rate = _parse_catalog_rates(catalog[spec.model_slug])
+        in_rate, out_rate = _parse_catalog_rates(catalog[spec.model_slug], spec)
 
         provisional = LockedModelEntry(
             model_id=spec.model_id,
@@ -265,15 +285,15 @@ async def run_preflight(
         locked_entries.append(provisional.model_copy(update={"thinking_compliance": compliance}))
 
     line_items, expected_total, worst_total = project_experiment_budget(config, locked_entries)
-    models_lock = ModelsLock(locked_at_utc=datetime.now(UTC), models=locked_entries)
-    lock_path = Path(config.runs_dir) / config.experiment_id / "models.lock.json"
-    write_json_atomic(lock_path, models_lock)
-
     if worst_total > config.budget.hard_cap_usd + 1e-12:
         raise BudgetExceededError(
             f"Projected worst-case spend (${worst_total:.2f}) exceeds hard_cap_usd "
             f"(${config.budget.hard_cap_usd:.2f}); expected=${expected_total:.2f}"
         )
+
+    models_lock = ModelsLock(locked_at_utc=datetime.now(UTC), models=locked_entries)
+    lock_path = run_dir / "models.lock.json"
+    write_json_atomic(lock_path, models_lock)
 
     return PreflightReport(
         models_lock=models_lock,

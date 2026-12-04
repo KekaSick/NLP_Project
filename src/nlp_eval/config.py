@@ -35,6 +35,8 @@ class ModelSpec(StrictModel):
     quantization_pin: str | None = None
     total_params: int | None = Field(default=None, gt=0)
     non_embedding_active_params: int | None = Field(default=None, gt=0)
+    fallback_input_usd_per_1m: float | None = Field(default=None, ge=0.0)
+    fallback_output_usd_per_1m: float | None = Field(default=None, ge=0.0)
     enable_thinking_ablation: bool = False
 
 

@@ -17,6 +17,7 @@ from nlp_eval.schemas import (
     RepairTrajectoryRecord,
     SandboxResult,
 )
+from nlp_eval.selection.matrix import compute_execution_fingerprint
 from nlp_eval.storage import read_json, read_jsonl, write_jsonl_atomic
 
 
@@ -25,18 +26,40 @@ def _humaneval_harness(
     starter_code: str,
     canonical_solution: str,
     inputs: list[Any],
+    per_case_timeout: float = 2.0,
 ) -> str:
-    """Build test code comparing candidate(entry_point) against canonical reference on inputs."""
+    """Compare candidate against canonical solution with deep-copied mutable args & tolerance."""
     ref_source = starter_code + "\n" + canonical_solution
     return (
-        f"_ref_ns = {{}}\n"
+        "import copy, math, time\n"
+        "def _eq_tol(a, b):\n"
+        "    if isinstance(a, float) or isinstance(b, float):\n"
+        "        if isinstance(a, (int, float)) and isinstance(b, (int, float)):\n"
+        "            return math.isclose(float(a), float(b), rel_tol=1e-6, abs_tol=1e-6)\n"
+        "        return False\n"
+        "    if type(a) is type(b) and isinstance(a, (list, tuple)):\n"
+        "        return len(a) == len(b) and all(_eq_tol(x, y) for x, y in zip(a, b))\n"
+        "    if isinstance(a, dict) and isinstance(b, dict):\n"
+        "        return a.keys() == b.keys() and all(_eq_tol(a[k], b[k]) for k in a)\n"
+        "    return a == b\n"
+        "_ref_ns = {}\n"
         f"exec(compile({ref_source!r}, 'canonical.py', 'exec'), _ref_ns)\n"
         f"_ref_fn = _ref_ns[{entry_point!r}]\n"
         f"_cand_fn = locals()[{entry_point!r}]\n"
+        f"_per_case_limit = {float(per_case_timeout)!r}\n"
         f"for _idx, _args in enumerate({inputs!r}):\n"
-        f"    _expected = _ref_fn(*_args) if isinstance(_args, list) else _ref_fn(_args)\n"
-        f"    _actual = _cand_fn(*_args) if isinstance(_args, list) else _cand_fn(_args)\n"
-        "    assert _actual == _expected, (\n"
+        "    _ref_args = copy.deepcopy(_args)\n"
+        "    _cand_args = copy.deepcopy(_args)\n"
+        "    _expected = (\n"
+        "        _ref_fn(*_ref_args) if isinstance(_ref_args, list) else _ref_fn(_ref_args)\n"
+        "    )\n"
+        "    _t0 = time.monotonic()\n"
+        "    _actual = (\n"
+        "        _cand_fn(*_cand_args) if isinstance(_cand_args, list) else _cand_fn(_cand_args)\n"
+        "    )\n"
+        "    if time.monotonic() - _t0 > _per_case_limit:\n"
+        "        raise TimeoutError(f'Case #{_idx} exceeded {_per_case_limit}s')\n"
+        "    assert _eq_tol(_actual, _expected), (\n"
         "        f'Input #{_idx} mismatch: {_actual!r} != {_expected!r}'\n"
         "    )\n"
     )
@@ -60,24 +83,23 @@ def _bigcodebench_harness(unittest_code: str) -> str:
 
 
 def _lcb_functional_harness(entry_point: str, cases: list[dict[str, Any]]) -> str:
+    """Decode LiveCodeBench newline-separated JSON args and call fn(*args) per case."""
     return (
         "import json\n"
+        "def _parse_arg(line):\n"
+        "    try:\n"
+        "        return json.loads(line)\n"
+        "    except Exception:\n"
+        "        return line\n"
         f"_fn = locals().get({entry_point!r})\n"
         "if _fn is None and 'Solution' in locals():\n"
         f"    _fn = getattr(Solution(), {entry_point!r})\n"
         f"for _idx, _case in enumerate({cases!r}):\n"
-        "    _raw_in = str(_case['input']).strip()\n"
-        "    try:\n"
-        "        _arg = json.loads(_raw_in)\n"
-        "    except Exception:\n"
-        "        _arg = _raw_in\n"
-        "    _raw_out = str(_case['output']).strip()\n"
-        "    try:\n"
-        "        _exp = json.loads(_raw_out)\n"
-        "    except Exception:\n"
-        "        _exp = _raw_out\n"
-        "    _act = _fn(_arg)\n"
-        "    assert _act == _exp, f'Private case #{{_idx}}: {{_act!r}} != {{_exp!r}}'\n"
+        "    _lines = [ln for ln in str(_case['input']).splitlines() if ln.strip() != '']\n"
+        "    _args = [_parse_arg(ln) for ln in _lines]\n"
+        "    _exp = _parse_arg(str(_case['output']).strip())\n"
+        "    _act = _fn(*_args)\n"
+        "    assert _act == _exp, f'Private case #{_idx}: {_act!r} != {_exp!r}'\n"
     )
 
 
@@ -96,14 +118,13 @@ def _resolve_image_for_benchmark(
     return containers_lock.images.get("default") or next(iter(containers_lock.images.values()))
 
 
-def _evaluate_one_code(
+def _build_eval_requests(
     code: str,
     held_task: HeldOutTaskRecord,
     *,
-    runner: DockerSandboxRunner,
     image_ref: str,
     config: ExperimentConfig,
-) -> tuple[bool | None, bool | None, bool, SandboxResult]:
+) -> list[tuple[str, SandboxRequest]]:
     dk = config.docker
 
     def make_req(
@@ -133,40 +154,93 @@ def _evaluate_one_code(
         canonical = held_task.humaneval_canonical_solution or ""
         base_inputs = held_task.humaneval_base_input or []
         plus_inputs = held_task.humaneval_plus_input or []
+        reqs: list[tuple[str, SandboxRequest]] = [
+            (
+                "base",
+                make_req(
+                    test_code=_humaneval_harness(
+                        entry, held_task.starter_code, canonical, base_inputs
+                    )
+                ),
+            )
+        ]
+        if plus_inputs:
+            reqs.append(
+                (
+                    "plus",
+                    make_req(
+                        test_code=_humaneval_harness(
+                            entry, held_task.starter_code, canonical, plus_inputs
+                        )
+                    ),
+                )
+            )
+        return reqs
 
-        base_harness = _humaneval_harness(entry, held_task.starter_code, canonical, base_inputs)
-        base_res = runner.execute(make_req(test_code=base_harness))
+    if held_task.benchmark == "bigcodebench_hard":
+        return [
+            (
+                "unittest",
+                make_req(test_code=_bigcodebench_harness(held_task.bigcodebench_unittest or "")),
+            )
+        ]
+
+    cases = held_task.livecodebench_private_tests or []
+    if held_task.execution_mode == "python_test":
+        return [
+            (
+                "lcb_func",
+                make_req(
+                    test_code=_lcb_functional_harness(held_task.entry_point or "solve", cases)
+                ),
+            )
+        ]
+    return [
+        (
+            f"lcb_io_{idx}",
+            make_req(
+                mode="stdin_stdout",
+                stdin_data=str(case.get("input", "")),
+                expected_stdout=str(case.get("output", "")),
+            ),
+        )
+        for idx, case in enumerate(cases)
+    ]
+
+
+def _composite_fingerprint(tagged_reqs: list[tuple[str, SandboxRequest]]) -> str:
+    import hashlib
+
+    h = hashlib.sha256()
+    for tag, req in tagged_reqs:
+        h.update(tag.encode("utf-8"))
+        h.update(compute_execution_fingerprint(req).encode("utf-8"))
+    return h.hexdigest()
+
+
+def _execute_heldout_requests(
+    tagged_reqs: list[tuple[str, SandboxRequest]],
+    held_task: HeldOutTaskRecord,
+    runner: DockerSandboxRunner,
+) -> tuple[bool | None, bool | None, bool, SandboxResult]:
+    if held_task.benchmark == "humaneval_plus":
+        base_res = runner.execute(tagged_reqs[0][1])
         if base_res.status == "infra_error":
             return None, None, False, base_res
         base_ok = base_res.status == "pass"
-
-        if not plus_inputs:
+        if len(tagged_reqs) == 1:
             return base_ok, base_ok, base_ok, base_res
-
-        plus_harness = _humaneval_harness(entry, held_task.starter_code, canonical, plus_inputs)
-        plus_res = runner.execute(make_req(test_code=plus_harness))
+        plus_res = runner.execute(tagged_reqs[1][1])
         if plus_res.status == "infra_error":
             return base_ok, None, False, plus_res
         plus_ok = plus_res.status == "pass"
         final_res = base_res if not base_ok else plus_res
         return base_ok, plus_ok, bool(base_ok and plus_ok), final_res
 
-    if held_task.benchmark == "bigcodebench_hard":
-        res = runner.execute(
-            make_req(test_code=_bigcodebench_harness(held_task.bigcodebench_unittest or ""))
-        )
-        passed = res.status == "pass"
-        return None, None, passed, res
-
-    # LiveCodeBench private_test_cases
-    cases = held_task.livecodebench_private_tests or []
-    if held_task.execution_mode == "python_test":
-        res = runner.execute(
-            make_req(test_code=_lcb_functional_harness(held_task.entry_point or "solve", cases))
-        )
+    if held_task.benchmark == "bigcodebench_hard" or held_task.execution_mode == "python_test":
+        res = runner.execute(tagged_reqs[0][1])
         return None, None, res.status == "pass", res
 
-    # LiveCodeBench stdin/stdout: run each private test case, fail fast on first failure/infra_error
     last_res = SandboxResult(
         status="pass",
         exception_type=None,
@@ -175,14 +249,8 @@ def _evaluate_one_code(
         duration_ms=0,
         container_exit_code=0,
     )
-    for case in cases:
-        last_res = runner.execute(
-            make_req(
-                mode="stdin_stdout",
-                stdin_data=str(case.get("input", "")),
-                expected_stdout=str(case.get("output", "")),
-            )
-        )
+    for _, req in tagged_reqs:
+        last_res = runner.execute(req)
         if last_res.status != "pass":
             return None, None, False, last_res
     return None, None, True, last_res
@@ -214,44 +282,48 @@ def run_heldout_evaluation(
 
     out_path = run_dir / "heldout_results.jsonl"
     existing = read_jsonl(out_path, HeldOutResultRecord) if out_path.exists() else []
-    done_keys = {(r.target_kind, r.target_id, r.image_digest) for r in existing}
-    results = list(existing)
+    # Never cache infra_error rows; key resume strictly by content-addressed execution_fingerprint
+    valid_by_key: dict[tuple[str, str], HeldOutResultRecord] = {
+        (r.target_kind, r.target_id): r
+        for r in existing
+        if r.result.status != "infra_error" and r.execution_fingerprint is not None
+    }
+    results: list[HeldOutResultRecord] = []
 
-    # 1. Evaluate all Candidates (Greedy N=1, sampled N=16, Large baselines, Thinking ablation)
     for cand in candidates:
         held_task = held_tasks.get(cand.task_instance_id)
         if held_task is None:
             continue
         img = _resolve_image_for_benchmark(cand.benchmark, containers_lock, image_ref)
-        resume_key = ("candidate", cand.candidate_id, img)
-        if resume_key in done_keys:
+        tagged_reqs = _build_eval_requests(
+            cand.sanitized_code, held_task, image_ref=img, config=config
+        )
+        fp = _composite_fingerprint(tagged_reqs)
+        prev = valid_by_key.get(("candidate", cand.candidate_id))
+        if prev is not None and prev.execution_fingerprint == fp:
+            results.append(prev)
             continue
-        base_ok, plus_ok, passed, res = _evaluate_one_code(
-            cand.sanitized_code,
-            held_task,
-            runner=runner,
-            image_ref=img,
-            config=config,
-        )
-        results.append(
-            HeldOutResultRecord(
-                target_kind="candidate",
-                target_id=cand.candidate_id,
-                task_instance_id=cand.task_instance_id,
-                task_id=cand.task_id,
-                benchmark=cand.benchmark,
-                model_id=cand.model_id,
-                repair_turn=None,
-                base_passed=base_ok,
-                plus_passed=plus_ok,
-                passed=passed,
-                result=res,
-                image_digest=img,
-            )
-        )
-        done_keys.add(resume_key)
 
-    # 2. Evaluate EVERY Repair Trajectory checkpoint (turn 0..k)
+        base_ok, plus_ok, passed, res = _execute_heldout_requests(tagged_reqs, held_task, runner)
+        rec = HeldOutResultRecord(
+            target_kind="candidate",
+            target_id=cand.candidate_id,
+            task_instance_id=cand.task_instance_id,
+            task_id=cand.task_id,
+            benchmark=cand.benchmark,
+            model_id=cand.model_id,
+            repair_turn=None,
+            base_passed=base_ok,
+            plus_passed=plus_ok,
+            passed=passed,
+            result=res,
+            image_digest=img,
+            execution_fingerprint=fp,
+        )
+        results.append(rec)
+        if res.status != "infra_error":
+            valid_by_key[("candidate", cand.candidate_id)] = rec
+
     for traj in trajectories:
         held_task = held_tasks.get(traj.task_instance_id)
         if held_task is None:
@@ -259,33 +331,36 @@ def run_heldout_evaluation(
         img = _resolve_image_for_benchmark(held_task.benchmark, containers_lock, image_ref)
         for cp in traj.checkpoints:
             cp_target_id = f"{traj.trajectory_id}::turn{cp.turn}"
-            resume_key = ("repair_checkpoint", cp_target_id, img)
-            if resume_key in done_keys:
+            tagged_reqs = _build_eval_requests(
+                cp.code, held_task, image_ref=img, config=config
+            )
+            fp = _composite_fingerprint(tagged_reqs)
+            prev = valid_by_key.get(("repair_checkpoint", cp_target_id))
+            if prev is not None and prev.execution_fingerprint == fp:
+                results.append(prev)
                 continue
-            base_ok, plus_ok, passed, res = _evaluate_one_code(
-                cp.code,
-                held_task,
-                runner=runner,
-                image_ref=img,
-                config=config,
+
+            base_ok, plus_ok, passed, res = _execute_heldout_requests(
+                tagged_reqs, held_task, runner
             )
-            results.append(
-                HeldOutResultRecord(
-                    target_kind="repair_checkpoint",
-                    target_id=cp_target_id,
-                    task_instance_id=traj.task_instance_id,
-                    task_id=traj.task_id,
-                    benchmark=held_task.benchmark,
-                    model_id=traj.model_id,
-                    repair_turn=cp.turn,
-                    base_passed=base_ok,
-                    plus_passed=plus_ok,
-                    passed=passed,
-                    result=res,
-                    image_digest=img,
-                )
+            rec = HeldOutResultRecord(
+                target_kind="repair_checkpoint",
+                target_id=cp_target_id,
+                task_instance_id=traj.task_instance_id,
+                task_id=traj.task_id,
+                benchmark=held_task.benchmark,
+                model_id=traj.model_id,
+                repair_turn=cp.turn,
+                base_passed=base_ok,
+                plus_passed=plus_ok,
+                passed=passed,
+                result=res,
+                image_digest=img,
+                execution_fingerprint=fp,
             )
-            done_keys.add(resume_key)
+            results.append(rec)
+            if res.status != "infra_error":
+                valid_by_key[("repair_checkpoint", cp_target_id)] = rec
 
     write_jsonl_atomic(out_path, results)
     return results

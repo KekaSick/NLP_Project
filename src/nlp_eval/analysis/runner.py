@@ -10,6 +10,7 @@ from nlp_eval.analysis.metrics import (
     analytical_oracle_pass_at_k,
     analytical_tieset_accuracy,
     cluster_bootstrap_ci,
+    cluster_bootstrap_paired_diff,
     dual_denominator_accuracy,
     repair_accuracy_at_budgets,
     subset_failure_decomposition,
@@ -34,11 +35,18 @@ class AnalysisArtifacts:
     summary_csv: Path
     summary_md: Path
     summary_tex: Path
+    summary_by_benchmark_csv: Path
+    paired_contrasts_csv: Path
     pareto_csv: Path
     tier1_csv: Path
     tier2_csv: Path
     tier2_jsonl: Path
+    tier2_blinding_key_csv: Path
     plot_paths: list[Path]
+
+
+def _cost_usd(cr: CostRecord) -> float:
+    return cr.gateway_reported_usd if cr.gateway_reported_usd is not None else cr.snapshot_usd
 
 
 def run_analysis(
@@ -70,8 +78,35 @@ def run_analysis(
     cand_by_id = {c.candidate_id: c for c in candidates}
     held_cand_by_id = {h.target_id: h for h in heldout if h.target_kind == "candidate"}
     held_cp_by_id = {h.target_id: h for h in heldout if h.target_kind == "repair_checkpoint"}
-    passed_cand = {cid: h.passed for cid, h in held_cand_by_id.items()}
-    passed_cp = {cp_id: h.passed for cp_id, h in held_cp_by_id.items()}
+
+    # Fix #7c: Exclude infra_error rows from accuracy denominators and track count explicitly!
+    infra_cand_ids = {
+        cid for cid, h in held_cand_by_id.items() if h.result.status == "infra_error"
+    }
+    infra_cp_ids = {
+        cp_id for cp_id, h in held_cp_by_id.items() if h.result.status == "infra_error"
+    }
+    passed_cand = {
+        cid: h.passed for cid, h in held_cand_by_id.items() if cid not in infra_cand_ids
+    }
+    passed_cp = {
+        cp_id: h.passed for cp_id, h in held_cp_by_id.items() if cp_id not in infra_cp_ids
+    }
+
+    # Index costs by cache_key and by (model_id, stage/tag) for exact method-level Pareto costing
+    cost_by_cache_key: dict[str, CostRecord] = {cr.cache_key: cr for cr in costs}
+    test_gen_cost_by_model: dict[str, tuple[float, float, bool, int]] = defaultdict(
+        lambda: (0.0, 0.0, False, 0)
+    )
+    for cr in costs:
+        if cr.stage == "test_gen":
+            u, fl, has_fl, tok = test_gen_cost_by_model[cr.model_id]
+            test_gen_cost_by_model[cr.model_id] = (
+                u + _cost_usd(cr),
+                fl + (cr.estimated_flops or 0.0),
+                has_fl or (cr.estimated_flops is not None),
+                tok + cr.prompt_tokens + cr.completion_tokens,
+            )
 
     # Sampled pools per (model_id, task_instance_id)
     pools: dict[tuple[str, str], list[str]] = defaultdict(list)
@@ -79,27 +114,87 @@ def run_analysis(
         if c.stage == "code_gen" and c.decoding_mode == "sampled":
             pools[(c.model_id, c.task_instance_id)].append(c.candidate_id)
 
+    # Helper to compute exact USD & FLOPs for a set of candidate_ids (+ optional self-test cost)
+    def _method_cost_for_candidates(
+        model_id: str,
+        cids: list[str],
+        *,
+        scale_factor: float = 1.0,
+        include_test_gen: bool = False,
+    ) -> tuple[float, float | None, int]:
+        usd = 0.0
+        flops = 0.0
+        has_flops = False
+        tokens = 0
+        for cid in cids:
+            cand = cand_by_id.get(cid)
+            if cand is None:
+                continue
+            cr = cost_by_cache_key.get(cand.cache_key)
+            if cr is None:
+                continue
+            usd += _cost_usd(cr) * scale_factor
+            tokens += int((cr.prompt_tokens + cr.completion_tokens) * scale_factor)
+            if cr.estimated_flops is not None:
+                flops += cr.estimated_flops * scale_factor
+                has_flops = True
+        if include_test_gen:
+            tu, tfl, thf, ttok = test_gen_cost_by_model[model_id]
+            usd += tu
+            tokens += ttok
+            if thf:
+                flops += tfl
+                has_flops = True
+        return usd, (flops if has_flops else None), tokens
+
     # 1. Summarize offline Selection Policies across (model, regime, policy, budget_n)
     grouped_dec: dict[tuple[str, str, str, int], list[SelectionDecisionRecord]] = defaultdict(list)
     for dec in decisions:
         grouped_dec[(dec.model_id, dec.selection_regime, dec.policy, dec.budget_n)].append(dec)
 
     summary_rows: list[dict[str, Any]] = []
+    by_benchmark_rows: list[dict[str, Any]] = []
+    pareto_rows: list[dict[str, Any]] = []
+    pareto_flops_pts: list[dict[str, Any]] = []
+    pareto_usd_pts: list[dict[str, Any]] = []
     scaling_points: list[dict[str, Any]] = []
 
-    for (model_id, regime, policy, budget_n), group in sorted(grouped_dec.items()):
-        decomp = subset_failure_decomposition(group, pools, passed_cand)
+    # Track per-task-instance scores per method for paired contrasts & matched-denominator repair
+    method_inst_scores: dict[tuple[str, str, str, int], dict[str, float]] = {}
 
-        # Group per-task scores by underlying task_id for cluster bootstrap (preserves BCB pairs!)
+    for (model_id, regime, policy, budget_n), group in sorted(grouped_dec.items()):
+        # Exclude decisions whose selected/pool candidates suffered infra_error
+        clean_group: list[SelectionDecisionRecord] = []
+        infra_excluded = 0
+        for dec in group:
+            pool_cids = pools.get((model_id, dec.task_instance_id), [])
+            sub_cids = [pool_cids[i] for i in dec.subsample_indices]
+            if any(cid in infra_cand_ids for cid in sub_cids):
+                infra_excluded += 1
+                continue
+            clean_group.append(dec)
+
+        decomp = subset_failure_decomposition(clean_group, pools, passed_cand)
         per_instance_obs: list[tuple[bool, float]] = []
         scores_by_task_id: dict[str, list[float]] = defaultdict(list)
+        inst_score_map: dict[str, float] = {}
         by_inst: dict[str, list[SelectionDecisionRecord]] = defaultdict(list)
-        for d in group:
+        for d in clean_group:
             by_inst[d.task_instance_id].append(d)
 
         oracle_analytical_vals: list[float] = []
+        strata_scores: dict[tuple[str, str], dict[str, list[float]]] = defaultdict(
+            lambda: defaultdict(list)
+        )
+        all_pool_cids_for_method: list[str] = []
+        pool_size_ref = 1
+
         for inst_id, inst_decs in sorted(by_inst.items()):
-            pool_cids = pools[(model_id, inst_id)]
+            pool_cids = [
+                cid for cid in pools[(model_id, inst_id)] if cid not in infra_cand_ids
+            ]
+            all_pool_cids_for_method.extend(pool_cids)
+            pool_size_ref = max(pool_size_ref, len(pool_cids))
             c_pass = sum(1 for cid in pool_cids if passed_cand.get(cid, False))
             if budget_n <= len(pool_cids):
                 oracle_analytical_vals.append(
@@ -114,9 +209,15 @@ def run_analysis(
                 for d in inst_decs
             ]
             avg_score = sum(inst_scores) / len(inst_scores)
+            inst_score_map[inst_id] = avg_score
             per_instance_obs.append((inst_decs[0].selection_applicable, avg_score))
             scores_by_task_id[inst_decs[0].task_id].append(avg_score)
 
+            task = tasks_by_id.get(inst_id)
+            if task is not None:
+                strata_scores[(task.benchmark, task.variant)][task.task_id].append(avg_score)
+
+        method_inst_scores[(model_id, regime, policy, budget_n)] = inst_score_map
         dual = dual_denominator_accuracy(per_instance_obs)
         mean_acc, ci_lo, ci_hi = cluster_bootstrap_ci(
             scores_by_task_id, b_tasks=b_tasks, seed=config.seed
@@ -125,6 +226,15 @@ def run_analysis(
             sum(oracle_analytical_vals) / len(oracle_analytical_vals)
             if oracle_analytical_vals
             else 0.0
+        )
+
+        # Method-specific cost: N / pool_size of sampled gen + test_gen iff self_generated/combined
+        scale = min(1.0, budget_n / float(pool_size_ref))
+        m_usd, m_flops, m_tokens = _method_cost_for_candidates(
+            model_id,
+            all_pool_cids_for_method,
+            scale_factor=scale,
+            include_test_gen=(regime in ("self_generated", "combined")),
         )
 
         summary_rows.append(
@@ -147,25 +257,79 @@ def run_analysis(
                 "generation_miss": round(decomp.generation_miss_rate, 4),
                 "selection_failure": round(decomp.selection_failure_rate, 4),
                 "wrong_consensus": round(decomp.confident_wrong_consensus_rate, 4),
+                "infra_excluded": infra_excluded,
+            }
+        )
+
+        # Benchmark/variant stratified breakdown (Fix #10)
+        for (bench, variant), tid_map in sorted(strata_scores.items()):
+            b_mean, b_lo, b_hi = cluster_bootstrap_ci(tid_map, b_tasks=b_tasks, seed=config.seed)
+            by_benchmark_rows.append(
+                {
+                    "benchmark": bench,
+                    "variant": variant,
+                    "model_id": model_id,
+                    "regime": regime,
+                    "policy": policy,
+                    "budget_n": budget_n,
+                    "accuracy": round(b_mean, 4),
+                    "ci95_low": round(b_lo, 4),
+                    "ci95_high": round(b_hi, 4),
+                    "task_count": len(tid_map),
+                }
+            )
+
+        # Honest per-method Pareto point (Fix #8 — no post-hoc max across methods!)
+        method_label = f"{model_id}:{regime}:{policy}:N={budget_n}"
+        pareto_rows.append(
+            {
+                "method": method_label,
+                "model_id": model_id,
+                "regime": regime,
+                "policy": policy,
+                "budget_n": budget_n,
+                "accuracy": round(mean_acc, 4),
+                "method_usd": round(m_usd, 6),
+                "method_flops": round(m_flops, 2) if m_flops is not None else "",
+                "method_tokens": m_tokens,
             }
         )
         if policy == "codet_sqrt" and regime == "self_generated":
             scaling_points.append(
-                {"series": f"{model_id} (CodeT)", "x": budget_n, "y": mean_acc}
+                {"series": f"{model_id} (CodeT self)", "x": budget_n, "y": mean_acc}
             )
+            pareto_usd_pts.append({"series": f"{model_id} (CodeT self)", "x": m_usd, "y": mean_acc})
+            if m_flops is not None:
+                pareto_flops_pts.append(
+                    {"series": f"{model_id} (CodeT self)", "x": m_flops, "y": mean_acc}
+                )
 
-    # Also add Greedy N=1 baselines and Thinking ablation into summary_rows
-    greedy_by_model: dict[str, list[CandidateRecord]] = defaultdict(list)
+    # 2. Single-attempt baselines (Greedy N=1 and Thinking N=1)
+    single_by_key: dict[tuple[str, str], list[CandidateRecord]] = defaultdict(list)
     for c in candidates:
         if c.decoding_mode in ("greedy", "thinking"):
-            greedy_by_model[f"{c.model_id}:{c.decoding_mode}"].append(c)
+            single_by_key[(c.model_id, c.decoding_mode)].append(c)
 
-    for key, c_list in sorted(greedy_by_model.items()):
-        m_id, mode = key.split(":", 1)
+    single_inst_scores: dict[tuple[str, str], dict[str, float]] = {}
+    for (m_id, mode), c_list in sorted(single_by_key.items()):
+        clean_cands = [c for c in c_list if c.candidate_id not in infra_cand_ids]
+        infra_cnt = len(c_list) - len(clean_cands)
         by_tid: dict[str, list[float]] = defaultdict(list)
-        for c in c_list:
-            by_tid[c.task_id].append(1.0 if passed_cand.get(c.candidate_id, False) else 0.0)
+        strata_single: dict[tuple[str, str], dict[str, list[float]]] = defaultdict(
+            lambda: defaultdict(list)
+        )
+        s_map: dict[str, float] = {}
+        for c in clean_cands:
+            score = 1.0 if passed_cand.get(c.candidate_id, False) else 0.0
+            s_map[c.task_instance_id] = score
+            by_tid[c.task_id].append(score)
+            strata_single[(c.benchmark, c.variant)][c.task_id].append(score)
+        single_inst_scores[(m_id, mode)] = s_map
+
         mean_acc, ci_lo, ci_hi = cluster_bootstrap_ci(by_tid, b_tasks=b_tasks, seed=config.seed)
+        s_usd, s_flops, s_tokens = _method_cost_for_candidates(
+            m_id, [c.candidate_id for c in clean_cands], include_test_gen=False
+        )
         summary_rows.append(
             {
                 "model_id": m_id,
@@ -182,133 +346,255 @@ def run_analysis(
                 "generation_miss": round(1.0 - mean_acc, 4),
                 "selection_failure": 0.0,
                 "wrong_consensus": 0.0,
+                "infra_excluded": infra_cnt,
             }
         )
+        for (bench, variant), tid_map in sorted(strata_single.items()):
+            bm, blo, bhi = cluster_bootstrap_ci(tid_map, b_tasks=b_tasks, seed=config.seed)
+            by_benchmark_rows.append(
+                {
+                    "benchmark": bench,
+                    "variant": variant,
+                    "model_id": m_id,
+                    "regime": mode,
+                    "policy": "single_attempt",
+                    "budget_n": 1,
+                    "accuracy": round(bm, 4),
+                    "ci95_low": round(blo, 4),
+                    "ci95_high": round(bhi, 4),
+                    "task_count": len(tid_map),
+                }
+            )
+        pareto_rows.append(
+            {
+                "method": f"{m_id}:{mode}:single_attempt:N=1",
+                "model_id": m_id,
+                "regime": mode,
+                "policy": "single_attempt",
+                "budget_n": 1,
+                "accuracy": round(mean_acc, 4),
+                "method_usd": round(s_usd, 6),
+                "method_flops": round(s_flops, 2) if s_flops is not None else "",
+                "method_tokens": s_tokens,
+            }
+        )
+        pareto_usd_pts.append({"series": f"{m_id} ({mode} N=1)", "x": s_usd, "y": mean_acc})
+        if s_flops is not None:
+            pareto_flops_pts.append(
+                {"series": f"{m_id} ({mode} N=1)", "x": s_flops, "y": mean_acc}
+            )
 
-    # 2. Repair trajectory matched-budget curve (B = 1..5)
-    repair_points: list[dict[str, Any]] = []
+    # 3. Repair trajectories with matched task_instance_id denominator vs parallel (Fix #8 & #10)
+    repair_plot_pts: list[dict[str, Any]] = []
     trajs_by_mr: dict[tuple[str, str], list[RepairTrajectoryRecord]] = defaultdict(list)
     for tr in trajectories:
         trajs_by_mr[(tr.model_id, tr.selection_regime)].append(tr)
+
     for (m_id, reg), t_list in sorted(trajs_by_mr.items()):
-        acc_by_b = repair_accuracy_at_budgets(t_list, passed_cp, budgets=(1, 2, 3, 4, 5))
+        clean_trajs = [
+            tr
+            for tr in t_list
+            if not any(
+                f"{tr.trajectory_id}::turn{cp.turn}" in infra_cp_ids for cp in tr.checkpoints
+            )
+        ]
+        matched_inst_ids = {tr.task_instance_id for tr in clean_trajs}
+        acc_by_b = repair_accuracy_at_budgets(clean_trajs, passed_cp, budgets=(1, 2, 3, 4, 5))
+
         for b, acc in acc_by_b.items():
-            repair_points.append({"series": f"{m_id} repair ({reg})", "x": b, "y": acc})
-
-    # 3. Cost aggregation (FLOPs, USD, tokens, API latency + sandbox CPU time)
-    cost_by_model_stage: dict[tuple[str, str], dict[str, float]] = defaultdict(
-        lambda: {
-            "usd": 0.0,
-            "flops": 0.0,
-            "has_flops": 0.0,
-            "prompt_tokens": 0.0,
-            "completion_tokens": 0.0,
-            "reasoning_tokens": 0.0,
-            "api_latency_ms": 0.0,
-        }
-    )
-    for cr in costs:
-        slot = cost_by_model_stage[(cr.model_id, cr.stage)]
-        usd = cr.gateway_reported_usd if cr.gateway_reported_usd is not None else cr.snapshot_usd
-        slot["usd"] += usd
-        if cr.estimated_flops is not None:
-            slot["flops"] += cr.estimated_flops
-            slot["has_flops"] = 1.0
-        slot["prompt_tokens"] += cr.prompt_tokens
-        slot["completion_tokens"] += cr.completion_tokens
-        slot["reasoning_tokens"] += cr.reasoning_tokens
-        slot["api_latency_ms"] += cr.latency_ms
-
-    sandbox_ms_by_model: dict[str, int] = defaultdict(int)
-    for mr in matrix_rows:
-        sandbox_ms_by_model[mr.model_id] += mr.result.duration_ms
-    for hr in heldout:
-        sandbox_ms_by_model[hr.model_id] += hr.result.duration_ms
-
-    pareto_rows: list[dict[str, Any]] = []
-    pareto_flops_pts: list[dict[str, Any]] = []
-    pareto_usd_pts: list[dict[str, Any]] = []
-
-    models_seen = sorted({c.model_id for c in candidates})
-    for m_id in models_seen:
-        total_usd = sum(
-            v["usd"] for (mid, _), v in cost_by_model_stage.items() if mid == m_id
-        )
-        total_flops = sum(
-            v["flops"] for (mid, _), v in cost_by_model_stage.items() if mid == m_id
-        )
-        has_flops = any(
-            v["has_flops"] > 0 for (mid, _), v in cost_by_model_stage.items() if mid == m_id
-        )
-        total_tokens = int(
-            sum(
-                v["prompt_tokens"] + v["completion_tokens"]
-                for (mid, _), v in cost_by_model_stage.items()
-                if mid == m_id
+            # Charge realized greedy + repair turn costs up to turn <= b-1
+            # (plus self-test generation cost when regime == self_generated).
+            rep_usd = 0.0
+            rep_flops = 0.0
+            has_rep_flops = False
+            rep_tokens = 0
+            for tr in clean_trajs:
+                for cp in tr.checkpoints:
+                    if cp.turn <= b - 1:
+                        cr = cost_by_cache_key.get(cp.cache_key)
+                        if cr is not None:
+                            rep_usd += _cost_usd(cr)
+                            rep_tokens += cr.prompt_tokens + cr.completion_tokens
+                            if cr.estimated_flops is not None:
+                                rep_flops += cr.estimated_flops
+                                has_rep_flops = True
+            if reg == "self_generated":
+                tu, tfl, thf, ttok = test_gen_cost_by_model[m_id]
+                rep_usd += tu
+                rep_tokens += ttok
+                if thf:
+                    rep_flops += tfl
+                    has_rep_flops = True
+            pareto_rows.append(
+                {
+                    "method": f"{m_id}:{reg}:repair:B={b}",
+                    "model_id": m_id,
+                    "regime": reg,
+                    "policy": "iterative_repair",
+                    "budget_n": b,
+                    "accuracy": round(acc, 4),
+                    "method_usd": round(rep_usd, 6),
+                    "method_flops": round(rep_flops, 2) if has_rep_flops else "",
+                    "method_tokens": rep_tokens,
+                }
             )
-        )
-        api_ms = int(
-            sum(
-                v["api_latency_ms"] for (mid, _), v in cost_by_model_stage.items() if mid == m_id
-            )
-        )
-        # Representative accuracy: highest budget codet_sqrt self_generated, else greedy single
-        m_summary = [r for r in summary_rows if r["model_id"] == m_id]
-        best_acc = max((float(r["full_accuracy"]) for r in m_summary), default=0.0)
-        pareto_rows.append(
-            {
-                "model_id": m_id,
-                "best_accuracy": round(best_acc, 4),
-                "total_usd": round(total_usd, 6),
-                "total_flops": round(total_flops, 2) if has_flops else "",
-                "total_tokens": total_tokens,
-                "api_latency_ms": api_ms,
-                "sandbox_cpu_ms": sandbox_ms_by_model[m_id],
-            }
-        )
-        pareto_usd_pts.append({"series": m_id, "x": total_usd, "y": best_acc})
-        if has_flops:
-            pareto_flops_pts.append({"series": m_id, "x": total_flops, "y": best_acc})
+            repair_plot_pts.append({"series": f"{m_id} repair ({reg})", "x": b, "y": acc})
 
-    # 4. Tier-1 error breakdown & Tier-2 blinded annotation packet
-    sel_pass_by_cand: dict[str, bool] = {}
-    cand_matrix: dict[str, list[ExecutionMatrixRecord]] = defaultdict(list)
+            # Matched-denominator parallel CodeT comparison on the EXACT same task_instance_ids!
+            par_map = method_inst_scores.get((m_id, reg, "codet_sqrt", b))
+            if par_map:
+                matched_scores = [par_map[iid] for iid in matched_inst_ids if iid in par_map]
+                if matched_scores:
+                    repair_plot_pts.append(
+                        {
+                            "series": f"{m_id} parallel CodeT ({reg}, matched)",
+                            "x": b,
+                            "y": sum(matched_scores) / len(matched_scores),
+                        }
+                    )
+
+    # 4. Paired cluster-bootstrap contrasts (Fix #10: Complete - Instruct and small@N - large@1)
+    paired_contrast_rows: list[dict[str, Any]] = []
+    # (a) BigCodeBench-Hard Complete - Instruct paired contrast
+    for (m_id, reg, pol, n_b), inst_map in sorted(method_inst_scores.items()):
+        diffs_bcb: dict[str, list[float]] = {}
+        bcb_by_tid: dict[str, dict[str, float]] = defaultdict(dict)
+        for iid, score in inst_map.items():
+            t = tasks_by_id.get(iid)
+            if t is not None and t.benchmark == "bigcodebench_hard":
+                bcb_by_tid[t.task_id][t.variant] = score
+        for tid, vmap in bcb_by_tid.items():
+            if "complete" in vmap and "instruct" in vmap:
+                diffs_bcb[tid] = [vmap["complete"] - vmap["instruct"]]
+        if diffs_bcb:
+            d_mean, d_lo, d_hi = cluster_bootstrap_paired_diff(
+                diffs_bcb, b_tasks=b_tasks, seed=config.seed
+            )
+            paired_contrast_rows.append(
+                {
+                    "contrast": "bigcodebench_complete_minus_instruct",
+                    "lhs": f"{m_id}:{reg}:{pol}:N={n_b}:complete",
+                    "rhs": f"{m_id}:{reg}:{pol}:N={n_b}:instruct",
+                    "mean_diff": round(d_mean, 4),
+                    "ci95_low": round(d_lo, 4),
+                    "ci95_high": round(d_hi, 4),
+                    "paired_tasks": len(diffs_bcb),
+                }
+            )
+
+    # (b) Small@N (codet_sqrt) - Large@1 (greedy) paired contrasts on matched Task Instances
+    large_ids = [
+        m.model_id for m in config.models if m.role in ("large_same_family", "large_frontier")
+    ]
+    for l_id in large_ids:
+        large_map = single_inst_scores.get((l_id, "greedy"), {})
+        if not large_map:
+            continue
+        for (m_id, reg, pol, n_b), small_map in sorted(method_inst_scores.items()):
+            if pol != "codet_sqrt":
+                continue
+            diffs_sl: dict[str, list[float]] = defaultdict(list)
+            for iid, s_score in small_map.items():
+                if iid in large_map and iid in tasks_by_id:
+                    diffs_sl[tasks_by_id[iid].task_id].append(s_score - large_map[iid])
+            if diffs_sl:
+                d_mean, d_lo, d_hi = cluster_bootstrap_paired_diff(
+                    diffs_sl, b_tasks=b_tasks, seed=config.seed
+                )
+                paired_contrast_rows.append(
+                    {
+                        "contrast": "small_at_n_minus_large_greedy",
+                        "lhs": f"{m_id}:{reg}:{pol}:N={n_b}",
+                        "rhs": f"{l_id}:greedy:N=1",
+                        "mean_diff": round(d_mean, 4),
+                        "ci95_low": round(d_lo, 4),
+                        "ci95_high": round(d_hi, 4),
+                        "paired_tasks": len(diffs_sl),
+                    }
+                )
+
+    # 5. Tier-1 error breakdown & Tier-2 blinded annotation packet FROM FROZEN DECISIONS (Fix #11)
+    matrix_by_cand_source: dict[tuple[str, str], list[ExecutionMatrixRecord]] = defaultdict(list)
     for mr in matrix_rows:
-        cand_matrix[mr.candidate_id].append(mr)
-    for cid, mrs in cand_matrix.items():
-        sel_pass_by_cand[cid] = all(r.result.status == "pass" for r in mrs)
+        matrix_by_cand_source[(mr.candidate_id, mr.test_source)].append(mr)
+
+    def _selection_summary_for_regime(cid: str, regime: str) -> tuple[bool | None, str]:
+        if regime == "combined":
+            rows_r = [
+                *matrix_by_cand_source.get((cid, "native_visible"), []),
+                *matrix_by_cand_source.get((cid, "self_generated"), []),
+            ]
+        else:
+            rows_r = matrix_by_cand_source.get((cid, regime), [])
+        if not rows_r:
+            return None, f"{regime}: 0/0 tests"
+        p_cnt = sum(1 for r in rows_r if r.result.status == "pass")
+        return p_cnt == len(rows_r), f"{regime}: {p_cnt}/{len(rows_r)} selection tests passed"
 
     tier1_counts: Counter[tuple[str, str]] = Counter()
-    failure_packet_inputs: list[dict[str, Any]] = []
     for h in heldout:
         if h.target_kind != "candidate":
             continue
         cand = cand_by_id.get(h.target_id)
         if cand is None:
             continue
-        t1 = classify_tier1_error(
-            cand,
-            h,
-            passed_all_selection_tests=sel_pass_by_cand.get(cand.candidate_id),
-        )
+        all_sel_passed, _ = _selection_summary_for_regime(cand.candidate_id, "combined")
+        t1 = classify_tier1_error(cand, h, passed_all_selection_tests=all_sel_passed)
         tier1_counts[(h.model_id, t1)] += 1
-        if t1 not in ("L0_pass", "infra_error"):
-            task = tasks_by_id.get(h.task_instance_id)
-            failure_packet_inputs.append(
-                {
-                    "benchmark": h.benchmark,
-                    "task_instance_id": h.task_instance_id,
-                    "candidate_id": cand.candidate_id,
-                    "tier1_class": t1,
-                    "failure_type": "candidate_failure",
-                    "prompt": task.prompt if task else "",
-                    "selected_code": cand.sanitized_code,
-                    "selection_summary": (
-                        f"selection_all_passed={sel_pass_by_cand.get(cand.candidate_id)}"
-                    ),
-                    "heldout_stderr": h.result.stderr_tail[:500],
-                }
-            )
+
+    # Build Tier-2 packet strictly from frozen selected-output failures at max N per model/regime
+    failure_packet_inputs: list[dict[str, Any]] = []
+    max_n_by_mr: dict[tuple[str, str], int] = {}
+    for d in decisions:
+        if d.policy == "codet_sqrt":
+            key = (d.model_id, d.selection_regime)
+            max_n_by_mr[key] = max(max_n_by_mr.get(key, 0), d.budget_n)
+
+    seen_packet_keys: set[tuple[str, str, str]] = set()
+    for d in decisions:
+        if d.policy != "codet_sqrt" or d.subsample_id != 0:
+            continue
+        if d.budget_n != max_n_by_mr.get((d.model_id, d.selection_regime)):
+            continue
+        sel_cid = d.selected_candidate_id
+        h_sel = held_cand_by_id.get(sel_cid)
+        cand_sel = cand_by_id.get(sel_cid)
+        if (
+            h_sel is None
+            or cand_sel is None
+            or h_sel.result.status == "infra_error"
+            or h_sel.passed
+        ):
+            continue
+        dedup_k = (d.model_id, d.selection_regime, d.task_instance_id)
+        if dedup_k in seen_packet_keys:
+            continue
+        seen_packet_keys.add(dedup_k)
+
+        pool_cids = pools.get((d.model_id, d.task_instance_id), [])
+        sub_cids = [pool_cids[i] for i in d.subsample_indices]
+        oracle_hit = any(passed_cand.get(cid, False) for cid in sub_cids)
+        failure_type = "selection_failure" if oracle_hit else "generation_miss"
+        cwc = bool(failure_type == "selection_failure" and d.selected_in_modal_cluster is True)
+        reg_passed, reg_summary = _selection_summary_for_regime(sel_cid, d.selection_regime)
+        t1 = classify_tier1_error(cand_sel, h_sel, passed_all_selection_tests=reg_passed)
+        task = tasks_by_id.get(d.task_instance_id)
+        failure_packet_inputs.append(
+            {
+                "benchmark": h_sel.benchmark,
+                "model_id": d.model_id,
+                "selection_regime": d.selection_regime,
+                "task_instance_id": d.task_instance_id,
+                "candidate_id": sel_cid,
+                "tier1_class": t1,
+                "failure_type": failure_type,
+                "confident_wrong_consensus": cwc,
+                "prompt": task.prompt if task else "",
+                "selected_code": cand_sel.sanitized_code,
+                "selection_summary": reg_summary,
+                "heldout_stderr": h_sel.result.stderr_tail[:500],
+            }
+        )
 
     tier1_rows = [
         {"model_id": m_id, "tier1_class": cls, "count": cnt}
@@ -317,6 +603,12 @@ def run_analysis(
 
     summary_csv, summary_md, summary_tex = write_summary_tables(
         summary_rows, out_dir=analysis_dir, stem="summary_accuracy"
+    )
+    summary_by_benchmark_csv, _, _ = write_summary_tables(
+        by_benchmark_rows, out_dir=analysis_dir, stem="summary_by_benchmark"
+    )
+    paired_contrasts_csv, _, _ = write_summary_tables(
+        paired_contrast_rows, out_dir=analysis_dir, stem="paired_contrasts"
     )
     pareto_csv, _, _ = write_summary_tables(
         pareto_rows, out_dir=analysis_dir, stem="pareto_cost"
@@ -327,10 +619,12 @@ def run_analysis(
 
     tier2_csv = analysis_dir / "tier2_annotation_packet.csv"
     tier2_jsonl = analysis_dir / "tier2_annotation_packet.jsonl"
+    tier2_blinding_key_csv = analysis_dir / "tier2_blinding_key.csv"
     export_tier2_annotation_packet(
         failure_packet_inputs,
         tier2_csv,
         tier2_jsonl,
+        blinding_key_csv=tier2_blinding_key_csv,
         target_count=tier2_target_count,
         seed=config.seed,
     )
@@ -348,7 +642,7 @@ def run_analysis(
             pareto_flops_pts,
             x_key="x",
             y_key="y",
-            x_label="Estimated Inference FLOPs",
+            x_label="Method Inference FLOPs",
             title="Pareto Frontier: Accuracy vs FLOPs (Open Models)",
             out_path=plots_dir / "pareto_flops.png",
         ),
@@ -356,15 +650,15 @@ def run_analysis(
             pareto_usd_pts,
             x_key="x",
             y_key="y",
-            x_label="Verified API Cost (USD)",
+            x_label="Method API Cost (USD)",
             title="Pareto Frontier: Accuracy vs USD",
             out_path=plots_dir / "pareto_usd.png",
         ),
         render_pareto_plot(
-            [*repair_points, *[p for p in scaling_points if p["x"] <= 5]],
+            repair_plot_pts,
             x_key="x",
             y_key="y",
-            x_label="Authorized Attempt Budget (1..5)",
+            x_label="Authorized Attempt Budget (1..5, Matched Denominator)",
             title="Sequential Repair vs Parallel Best-of-N",
             out_path=plots_dir / "repair_vs_parallel.png",
         ),
@@ -375,9 +669,12 @@ def run_analysis(
         summary_csv=summary_csv,
         summary_md=summary_md,
         summary_tex=summary_tex,
+        summary_by_benchmark_csv=summary_by_benchmark_csv,
+        paired_contrasts_csv=paired_contrasts_csv,
         pareto_csv=pareto_csv,
         tier1_csv=tier1_csv,
         tier2_csv=tier2_csv,
         tier2_jsonl=tier2_jsonl,
+        tier2_blinding_key_csv=tier2_blinding_key_csv,
         plot_paths=plot_paths,
     )

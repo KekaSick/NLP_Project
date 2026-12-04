@@ -34,6 +34,16 @@ def build_code_messages(task: SelectionTaskView) -> list[dict[str, str]]:
             "Read from standard input (stdin) and write to standard output (stdout).\n\n"
             f"{task.prompt}"
         )
+    elif task.benchmark == "livecodebench":
+        starter_block = (
+            f"\n\nUse this exact starter code / signature:\n```python\n{task.starter_code}\n```"
+            if task.starter_code.strip()
+            else ""
+        )
+        user_content = (
+            "Solve the following Python 3 programming problem by completing the required "
+            f"function/class signature.{starter_block}\n\n{task.prompt}"
+        )
     elif task.benchmark == "bigcodebench_hard" and task.variant == "instruct":
         starter_hint = f"\n\nRequired signature/imports:\n```python\n{task.starter_code}\n```" if (
             task.starter_code.strip()

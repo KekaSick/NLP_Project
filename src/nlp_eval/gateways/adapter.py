@@ -1,6 +1,7 @@
 """Unified OpenAI-compatible async gateway adapter (OpenCode primary, OpenRouter co-primary)."""
 
 import asyncio
+import math
 import os
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -33,6 +34,10 @@ class GatewayAPIError(RuntimeError):
         self.status_code = status_code
 
 
+class InputTokenCapExceededError(ValueError):
+    """Raised before dispatch when rendered chat messages exceed max_input_tokens."""
+
+
 @dataclass(frozen=True)
 class GatewayRequest:
     model: LockedModelEntry
@@ -55,6 +60,23 @@ class GatewayResponse:
     from_cache: bool
     cost_record: CostRecord
     raw_response: dict[str, Any]
+
+
+def estimate_rendered_messages_tokens(messages: Sequence[Mapping[str, Any]]) -> int:
+    """Conservative upper-bound token estimate over complete rendered chat messages.
+
+    Uses the stricter of character density (len/2.5) and whitespace word expansion (words*2)
+    plus per-message chat-template framing overhead so short/symbolic code tokens cannot
+    silently bypass input caps.
+    """
+    total = 8  # base chat template framing
+    for msg in messages:
+        content = str(msg.get("content") or "")
+        role = str(msg.get("role") or "")
+        by_chars = math.ceil((len(content) + len(role)) / 2.5)
+        by_words = len(content.split()) * 2 + 4
+        total += max(by_chars, by_words) + 6
+    return total
 
 
 def build_chat_payload(request: GatewayRequest) -> dict[str, Any]:
@@ -142,6 +164,13 @@ class GatewayAdapter:
         return f"{self.gateway_config.base_url.rstrip('/')}/chat/completions"
 
     async def complete(self, request: GatewayRequest) -> GatewayResponse:
+        est_input = estimate_rendered_messages_tokens(request.messages)
+        if est_input > request.max_input_tokens:
+            raise InputTokenCapExceededError(
+                f"Rendered messages (~{est_input} tokens) exceed max_input_tokens "
+                f"({request.max_input_tokens}) for {request.model.model_id} [{request.stage}]"
+            )
+
         cache_stage = request.cache_stage_tag or request.stage
         cache_key = build_cache_key(
             CacheKeyInput(
@@ -171,26 +200,21 @@ class GatewayAdapter:
                     raw_response=cached.raw_response,
                 )
 
-        reservation_id: str | None = None
-        if self.budget_ledger is not None:
-            worst_case = compute_worst_case_call_usd(
-                max_input_tokens=request.max_input_tokens,
-                max_output_tokens=request.max_tokens,
-                input_usd_per_1m=request.model.input_usd_per_1m,
-                output_usd_per_1m=request.model.output_usd_per_1m,
-            )
-            reservation_id = await self.budget_ledger.reserve(worst_case)
-
         payload = build_chat_payload(request)
-        started = time.perf_counter()
-        try:
-            raw = await self._post_with_retries(self._chat_url(), payload)
-        except Exception:
-            if self.budget_ledger is not None and reservation_id is not None:
-                await self.budget_ledger.release(reservation_id)
-            raise
+        worst_case = compute_worst_case_call_usd(
+            max_input_tokens=request.max_input_tokens,
+            max_output_tokens=request.max_tokens,
+            input_usd_per_1m=request.model.input_usd_per_1m,
+            output_usd_per_1m=request.model.output_usd_per_1m,
+        )
+        raw, latency_ms, reservation_id = await self._post_with_budgeted_retries(
+            url=self._chat_url(),
+            payload=payload,
+            request=request,
+            cache_key=cache_key,
+            worst_case_usd=worst_case,
+        )
 
-        latency_ms = max(0, int((time.perf_counter() - started) * 1000))
         prompt_tokens, completion_tokens, reasoning_tokens, gateway_usd = _extract_usage(raw)
         content, reasoning_content = _extract_message(raw)
         snapshot_usd = compute_usd(
@@ -211,6 +235,7 @@ class GatewayAdapter:
             model_id=request.model.model_id,
             gateway=request.model.gateway,
             stage=request.stage,
+            cache_stage_tag=cache_stage,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             reasoning_tokens=reasoning_tokens,
@@ -246,7 +271,16 @@ class GatewayAdapter:
             raw_response=raw,
         )
 
-    async def _post_with_retries(self, url: str, payload: dict[str, Any]) -> dict[str, Any]:
+    async def _post_with_budgeted_retries(
+        self,
+        *,
+        url: str,
+        payload: dict[str, Any],
+        request: GatewayRequest,
+        cache_key: str,
+        worst_case_usd: float,
+    ) -> tuple[dict[str, Any], int, str | None]:
+        """Reserve each retry separately and retain conservative charges for ambiguous timeouts."""
         own_client = self._external_client is None
         client = (
             httpx.AsyncClient(timeout=self.gateway_config.timeout_seconds)
@@ -257,17 +291,52 @@ class GatewayAdapter:
         try:
             attempt = 0
             while True:
+                reservation_id: str | None = None
+                if self.budget_ledger is not None:
+                    reservation_id = await self.budget_ledger.reserve(worst_case_usd)
+
+                started = time.perf_counter()
                 try:
                     resp = await client.post(url, json=payload, headers=self._headers())
                 except (httpx.TimeoutException, httpx.TransportError) as exc:
+                    elapsed_ms = max(0, int((time.perf_counter() - started) * 1000))
+                    # Ambiguous dispatch (may have been billed upstream): commit conservative charge
+                    if self.budget_ledger is not None and reservation_id is not None:
+                        ambiguous_rec = CostRecord(
+                            request_id=f"ambiguous-timeout-{uuid4().hex[:12]}",
+                            cache_key=cache_key,
+                            model_id=request.model.model_id,
+                            gateway=request.model.gateway,
+                            stage=request.stage,
+                            prompt_tokens=request.max_input_tokens,
+                            completion_tokens=request.max_tokens,
+                            reasoning_tokens=0,
+                            snapshot_usd=worst_case_usd,
+                            gateway_reported_usd=None,
+                            estimated_flops=compute_estimated_flops(
+                                request.model.non_embedding_active_params,
+                                request.max_input_tokens,
+                                request.max_tokens,
+                            ),
+                            latency_ms=elapsed_ms,
+                            timestamp_utc=datetime.now(UTC),
+                        )
+                        await self.budget_ledger.commit(
+                            reservation_id, worst_case_usd, ambiguous_rec
+                        )
                     if attempt >= self.max_retries:
                         raise GatewayAPIError(0, f"Transport failure: {exc}") from exc
                     attempt += 1
                     await self._sleep(0.5 * (2 ** (attempt - 1)))
                     continue
 
+                elapsed_ms = max(0, int((time.perf_counter() - started) * 1000))
                 if resp.status_code == 200:
-                    return dict(resp.json())
+                    return dict(resp.json()), elapsed_ms, reservation_id
+
+                # Confirmed non-200 HTTP rejection: unbilled, release reservation cleanly
+                if self.budget_ledger is not None and reservation_id is not None:
+                    await self.budget_ledger.release(reservation_id)
 
                 if resp.status_code in RETRYABLE_STATUS_CODES and attempt < self.max_retries:
                     attempt += 1

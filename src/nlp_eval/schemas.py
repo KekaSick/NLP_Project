@@ -176,6 +176,7 @@ class ExecutionMatrixRecord(StrictModel):
     test_id: str = Field(min_length=1)
     test_source: RepairRegime
     result: SandboxResult
+    execution_fingerprint: str | None = None
 
 
 class RepairCheckpoint(StrictModel):
@@ -257,6 +258,7 @@ class HeldOutResultRecord(StrictModel):
     passed: bool
     result: SandboxResult
     image_digest: str = Field(min_length=1)
+    execution_fingerprint: str | None = None
 
     @model_validator(mode="after")
     def _validate_repair_turn(self) -> "HeldOutResultRecord":
@@ -274,6 +276,7 @@ class CostRecord(StrictModel):
     model_id: str = Field(min_length=1)
     gateway: GatewayKind
     stage: CostStage
+    cache_stage_tag: str | None = None
     prompt_tokens: int = Field(ge=0)
     completion_tokens: int = Field(ge=0)
     reasoning_tokens: int = Field(default=0, ge=0)

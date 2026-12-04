@@ -4,6 +4,7 @@ ADR-0002 INVARIANT: Never imports final-evaluation modules or reads held-out dat
 """
 
 import ast
+import hashlib
 import json
 from pathlib import Path
 
@@ -17,6 +18,24 @@ from nlp_eval.schemas import (
     SelectionTestRecord,
 )
 from nlp_eval.storage import read_json, read_jsonl, write_jsonl_atomic
+
+
+def compute_execution_fingerprint(req: SandboxRequest) -> str:
+    """Content-addressed SHA-256 over code, test harness/inputs, image digest, and limits."""
+    payload = {
+        "image_ref": req.image_ref,
+        "mode": req.mode,
+        "code": req.code,
+        "test_code": req.test_code,
+        "stdin_data": req.stdin_data,
+        "expected_stdout": req.expected_stdout,
+        "timeout_seconds": float(req.timeout_seconds),
+        "memory_limit": req.memory_limit,
+        "cpus": float(req.cpus),
+        "pids_limit": int(req.pids_limit),
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 def _instrument_assert_for_output(assert_code: str) -> str:
@@ -37,6 +56,26 @@ def _instrument_assert_for_output(assert_code: str) -> str:
         rhs = ast.unparse(tree.body[0].test.comparators[0])
         return f"__nlp_eval_output__ = ({lhs})\nassert __nlp_eval_output__ == ({rhs})"
     return assert_code
+
+
+def _lcb_functional_single_case_harness(fn_name: str, raw_inp: str, expected: str) -> str:
+    """Unpack LiveCodeBench newline-separated JSON arguments and invoke fn(*args)."""
+    return (
+        "import json\n"
+        "def _parse_arg(line):\n"
+        "    try:\n"
+        "        return json.loads(line)\n"
+        "    except Exception:\n"
+        "        return line\n"
+        f"_lines = [ln for ln in {raw_inp!r}.splitlines() if ln.strip() != '']\n"
+        "_args = [_parse_arg(ln) for ln in _lines]\n"
+        f"_fn = locals().get({fn_name!r})\n"
+        "if _fn is None and 'Solution' in locals():\n"
+        f"    _fn = getattr(Solution(), {fn_name!r})\n"
+        "__nlp_eval_output__ = _fn(*_args)\n"
+        f"_exp = _parse_arg({expected!r}.strip())\n"
+        "assert __nlp_eval_output__ == _exp\n"
+    )
 
 
 def build_selection_sandbox_request(
@@ -66,26 +105,10 @@ def build_selection_sandbox_request(
 
     if test.test_kind == "function_call":
         payload = json.loads(test.code_or_input)
-        fn_name = payload["fn"]
-        raw_inp = payload["input"]
-        expected = test.expected_output or ""
-        harness = (
-            "import json\n"
-            f"_args_raw = {raw_inp!r}.strip()\n"
-            "try:\n"
-            "    _parsed = json.loads(_args_raw)\n"
-            "except Exception:\n"
-            "    _parsed = _args_raw\n"
-            f"_fn = locals().get({fn_name!r})\n"
-            "if _fn is None and 'Solution' in locals():\n"
-            f"    _fn = getattr(Solution(), {fn_name!r})\n"
-            "__nlp_eval_output__ = _fn(_parsed)\n"
-            f"_exp_raw = {expected!r}.strip()\n"
-            "try:\n"
-            "    _exp = json.loads(_exp_raw)\n"
-            "except Exception:\n"
-            "    _exp = _exp_raw\n"
-            "assert __nlp_eval_output__ == _exp\n"
+        harness = _lcb_functional_single_case_harness(
+            str(payload["fn"]),
+            str(payload["input"]),
+            str(test.expected_output or ""),
         )
         return SandboxRequest(
             image_ref=image_ref,
@@ -148,16 +171,20 @@ def run_selection_matrix(
     runner = sandbox_runner or DockerSandboxRunner()
     matrix_path = run_dir / "execution_matrix.jsonl"
     existing = read_jsonl(matrix_path, ExecutionMatrixRecord) if matrix_path.exists() else []
-    done_keys = {(r.candidate_id, r.test_id) for r in existing}
-    records = list(existing)
+    # Never cache infra_error rows; key resume by content-addressed execution_fingerprint
+    valid_by_key: dict[tuple[str, str], ExecutionMatrixRecord] = {
+        (r.candidate_id, r.test_id): r
+        for r in existing
+        if r.result.status != "infra_error" and r.execution_fingerprint is not None
+    }
 
-    # Index self-generated tests by (model_id, task_instance_id)
     self_by_key: dict[tuple[str, str], list[SelectionTestRecord]] = {}
     for st in self_tests:
         if not st.ast_valid or st.model_id is None:
             continue
         self_by_key.setdefault((st.model_id, st.task_instance_id), []).append(st)
 
+    records: list[ExecutionMatrixRecord] = []
     for cand in candidates:
         if cand.stage != "code_gen":
             continue
@@ -169,9 +196,6 @@ def run_selection_matrix(
             *self_by_key.get((cand.model_id, cand.task_instance_id), []),
         ]
         for test in applicable_tests:
-            pair_key = (cand.candidate_id, test.test_id)
-            if pair_key in done_keys:
-                continue
             req = build_selection_sandbox_request(
                 cand,
                 test,
@@ -179,19 +203,26 @@ def run_selection_matrix(
                 image_ref=resolved_image,
                 config=config,
             )
+            fp = compute_execution_fingerprint(req)
+            pair_key = (cand.candidate_id, test.test_id)
+            prev = valid_by_key.get(pair_key)
+            if prev is not None and prev.execution_fingerprint == fp:
+                records.append(prev)
+                continue
             res = runner.execute(req)
-            records.append(
-                ExecutionMatrixRecord(
-                    task_instance_id=cand.task_instance_id,
-                    model_id=cand.model_id,
-                    candidate_id=cand.candidate_id,
-                    sample_idx=cand.sample_idx,
-                    test_id=test.test_id,
-                    test_source=test.source,
-                    result=res,
-                )
+            rec = ExecutionMatrixRecord(
+                task_instance_id=cand.task_instance_id,
+                model_id=cand.model_id,
+                candidate_id=cand.candidate_id,
+                sample_idx=cand.sample_idx,
+                test_id=test.test_id,
+                test_source=test.source,
+                result=res,
+                execution_fingerprint=fp,
             )
-            done_keys.add(pair_key)
+            records.append(rec)
+            if res.status != "infra_error":
+                valid_by_key[pair_key] = rec
 
     write_jsonl_atomic(matrix_path, records)
     return records

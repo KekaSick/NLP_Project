@@ -313,11 +313,11 @@ def test_preflight_cli_writes_models_lock_and_enforces_hard_cap(
     base_url, state = fake_gateway
     runs_dir = tmp_path / "runs"
 
-    def write_cfg(filename: str, hard_cap: float) -> Path:
+    def write_cfg(filename: str, hard_cap: float, exp_id: str) -> Path:
         cfg_path = tmp_path / filename
         cfg_path.write_text(
             f"""
-experiment_id: exp-preflight
+experiment_id: {exp_id}
 runs_dir: {runs_dir.as_posix()}
 budget:
   hard_cap_usd: {hard_cap}
@@ -351,25 +351,28 @@ models:
     runner = CliRunner()
 
     # Passing preflight under $40 cap
-    ok_cfg = write_cfg("ok.yaml", hard_cap=40.0)
+    ok_cfg = write_cfg("ok.yaml", hard_cap=40.0, exp_id="exp-preflight-ok")
     res_ok = runner.invoke(app, ["preflight", "--config", str(ok_cfg)])
     assert res_ok.exit_code == 0, res_ok.output
-    lock_path = runs_dir / "exp-preflight" / "models.lock.json"
+    lock_path = runs_dir / "exp-preflight-ok" / "models.lock.json"
     assert lock_path.exists()
     locked = read_json(lock_path, ModelsLock)
     assert len(locked.models) == 2
     assert all(m.thinking_compliance == "verified" for m in locked.models)
 
-    # Without reasoning_tokens telemetry, status is explicitly recorded as unverified_telemetry
+    # Without reasoning_tokens telemetry (fresh experiment), status is unverified_telemetry
     state.include_reasoning_telemetry = False
-    res_unv = runner.invoke(app, ["preflight", "--config", str(ok_cfg)])
+    unv_cfg = write_cfg("unv.yaml", hard_cap=40.0, exp_id="exp-preflight-unv")
+    res_unv = runner.invoke(app, ["preflight", "--config", str(unv_cfg)])
     assert res_unv.exit_code == 0, res_unv.output
-    locked_unv = read_json(lock_path, ModelsLock)
+    lock_unv = runs_dir / "exp-preflight-unv" / "models.lock.json"
+    locked_unv = read_json(lock_unv, ModelsLock)
     assert all(m.thinking_compliance == "unverified_telemetry" for m in locked_unv.models)
 
-    # Exceeding hard_cap_usd exits non-zero
+    # Exceeding hard_cap_usd exits non-zero and does not publish models.lock.json
     state.include_reasoning_telemetry = True
-    tight_cfg = write_cfg("tight.yaml", hard_cap=5.0)
+    tight_cfg = write_cfg("tight.yaml", hard_cap=5.0, exp_id="exp-preflight-tight")
     res_fail = runner.invoke(app, ["preflight", "--config", str(tight_cfg)])
     assert res_fail.exit_code != 0
     assert "budget check failed" in res_fail.output.lower()
+    assert not (runs_dir / "exp-preflight-tight" / "models.lock.json").exists()

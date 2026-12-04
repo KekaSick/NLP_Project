@@ -99,6 +99,11 @@ def _evaluate_candidate_on_selection_tests(
             config=config,
         )
         res: SandboxResult = runner.execute(req)
+        if res.status == "infra_error":
+            raise RuntimeError(
+                f"Infrastructure failure during selection test {test.test_id}: "
+                f"{res.exception_type}: {res.stderr_tail[:300]}"
+            )
         if res.status != "pass":
             fb = (
                 f"Test {test.test_id} failed (status={res.status}, "

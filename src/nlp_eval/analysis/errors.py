@@ -88,20 +88,28 @@ def export_tier2_annotation_packet(
     out_csv: Path,
     out_jsonl: Path,
     *,
+    blinding_key_csv: Path | None = None,
     target_count: int = 150,
     seed: int = 2026,
 ) -> list[dict[str, Any]]:
     """Export a blinded, stratified Tier-2 failure packet ready for human semantic coding."""
-    by_stratum: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    by_stratum: dict[tuple[str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
     for row in sorted(
         failure_records,
         key=lambda r: (
             str(r.get("benchmark", "")),
+            str(r.get("model_id", "")),
+            str(r.get("failure_type", "")),
             str(r.get("task_instance_id", "")),
             str(r.get("candidate_id", "")),
         ),
     ):
-        key = (str(row.get("benchmark", "")), str(row.get("tier1_class", "")))
+        key = (
+            str(row.get("benchmark", "")),
+            str(row.get("model_id", "")),
+            str(row.get("failure_type", "")),
+            str(row.get("tier1_class", "")),
+        )
         by_stratum[key].append(row)
 
     rng = random.Random(seed)
@@ -122,10 +130,12 @@ def export_tier2_annotation_packet(
 
     rng.shuffle(sampled)
     packet: list[dict[str, Any]] = []
+    blinding_rows: list[dict[str, Any]] = []
     for idx, row in enumerate(sampled):
+        ann_id = f"ann-{idx:04d}"
         packet.append(
             {
-                "annotation_id": f"ann-{idx:04d}",
+                "annotation_id": ann_id,
                 "benchmark": row.get("benchmark", ""),
                 "task_instance_id": row.get("task_instance_id", ""),
                 "tier1_class": row.get("tier1_class", ""),
@@ -136,6 +146,15 @@ def export_tier2_annotation_packet(
                 "heldout_stderr": row.get("heldout_stderr", ""),
                 "human_primary_cause": "",
                 "annotator_notes": "",
+            }
+        )
+        blinding_rows.append(
+            {
+                "annotation_id": ann_id,
+                "model_id": row.get("model_id", ""),
+                "selection_regime": row.get("selection_regime", ""),
+                "candidate_id": row.get("candidate_id", ""),
+                "confident_wrong_consensus": row.get("confident_wrong_consensus", False),
             }
         )
 
@@ -162,5 +181,21 @@ def export_tier2_annotation_packet(
     with out_jsonl.open("w", encoding="utf-8", newline="\n") as f:
         for item in packet:
             f.write(json.dumps(item, ensure_ascii=False) + "\n")
+
+    if blinding_key_csv is not None:
+        blinding_key_csv.parent.mkdir(parents=True, exist_ok=True)
+        with blinding_key_csv.open("w", encoding="utf-8", newline="") as f:
+            writer = csv.DictWriter(
+                f,
+                fieldnames=[
+                    "annotation_id",
+                    "model_id",
+                    "selection_regime",
+                    "candidate_id",
+                    "confident_wrong_consensus",
+                ],
+            )
+            writer.writeheader()
+            writer.writerows(blinding_rows)
 
     return packet

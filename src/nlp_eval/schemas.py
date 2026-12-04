@@ -8,6 +8,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 SCHEMA_VERSION = "1.0"
 
 GatewayKind = Literal["opencode", "openrouter", "custom"]
+ArchitectureType = Literal["dense", "moe", "frontier"]
+ApiProtocol = Literal["chat_completions", "responses", "anthropic_messages"]
+ReasoningOffMode = Literal["openrouter_exclude", "effort_none", "anthropic_disabled", "omit"]
+BillingMode = Literal["per_token", "subscription_quota"]
 ModelRole = Literal[
     "small_primary",
     "small_secondary",
@@ -50,12 +54,19 @@ class StrictModel(BaseModel):
 class LockedModelEntry(StrictModel):
     model_id: str = Field(min_length=1)
     role: ModelRole
+    architecture_type: ArchitectureType = "dense"
     gateway: GatewayKind
     model_slug: str = Field(min_length=1)
     endpoint_pin: str | None = None
     quantization_pin: str | None = None
     allow_fallbacks: bool = False
     require_parameters: bool = True
+    api_protocol: ApiProtocol = "chat_completions"
+    api_base_url: str | None = None
+    supports_reasoning_param: bool = True
+    reasoning_off_mode: ReasoningOffMode = "openrouter_exclude"
+    billing_mode: BillingMode = "per_token"
+    enable_repair_ablation: bool = False
     total_params: int | None = Field(default=None, gt=0)
     non_embedding_active_params: int | None = Field(default=None, gt=0)
     input_usd_per_1m: float = Field(ge=0.0)

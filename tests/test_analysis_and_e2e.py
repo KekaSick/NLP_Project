@@ -448,8 +448,10 @@ async def test_end_to_end_zero_dollar_dry_run_all_nine_stages(
     assert artifacts.summary_tex.exists() and artifacts.summary_tex.stat().st_size > 0
     assert artifacts.pareto_csv.exists() and artifacts.pareto_csv.stat().st_size > 0
     assert artifacts.tier1_csv.exists() and artifacts.tier1_csv.stat().st_size > 0
+    assert artifacts.reward_hacking_audit_csv.exists()
+    assert artifacts.reward_hacking_summary_csv.exists()
     assert artifacts.tier2_csv.exists()
     assert artifacts.tier2_jsonl.exists()
-    assert len(artifacts.plot_paths) == 4
+    assert len(artifacts.plot_paths) == 5
     for p in artifacts.plot_paths:
         assert p.exists() and p.stat().st_size > 1000

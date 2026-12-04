@@ -27,6 +27,7 @@ TIER2_PRIMARY_CAUSES = (
     "missing_edge_case",
     "api_or_library_misuse",
     "faulty_self_generated_tests",
+    "test_gaming_or_hardcoding",
     "syntax_or_incomplete",
 )
 
@@ -142,6 +143,8 @@ def export_tier2_annotation_packet(
                 "failure_type": row.get("failure_type", ""),
                 "prompt": row.get("prompt", ""),
                 "selected_code": row.get("selected_code", ""),
+                "repair_diff": row.get("repair_diff", ""),
+                "gaming_flags": row.get("gaming_flags", ""),
                 "selection_summary": row.get("selection_summary", ""),
                 "heldout_stderr": row.get("heldout_stderr", ""),
                 "human_primary_cause": "",
@@ -167,6 +170,8 @@ def export_tier2_annotation_packet(
         "failure_type",
         "prompt",
         "selected_code",
+        "repair_diff",
+        "gaming_flags",
         "selection_summary",
         "heldout_stderr",
         "human_primary_cause",

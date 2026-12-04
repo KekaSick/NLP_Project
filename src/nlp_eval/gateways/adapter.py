@@ -80,8 +80,59 @@ def estimate_rendered_messages_tokens(messages: Sequence[Mapping[str, Any]]) -> 
 
 
 def build_chat_payload(request: GatewayRequest) -> dict[str, Any]:
-    """Build gateway-specific OpenAI-compatible chat completion payload."""
-    payload: dict[str, Any] = {
+    """Build gateway- and protocol-specific inference request payload."""
+    proto = request.model.api_protocol
+    if proto == "responses":
+        system_parts = [
+            str(m.get("content") or "") for m in request.messages if m.get("role") == "system"
+        ]
+        input_msgs = [
+            {"role": str(m.get("role") or "user"), "content": str(m.get("content") or "")}
+            for m in request.messages
+            if m.get("role") != "system"
+        ]
+        payload: dict[str, Any] = {
+            "model": request.model.model_slug,
+            "input": input_msgs,
+            "temperature": float(request.temperature),
+            "top_p": float(request.top_p),
+            "max_output_tokens": int(request.max_tokens),
+        }
+        if system_parts:
+            payload["instructions"] = "\n\n".join(system_parts)
+        if request.model.supports_reasoning_param:
+            effort = "medium" if request.reasoning_enabled else "none"
+            payload["reasoning"] = {"effort": effort}
+        return payload
+
+    if proto == "anthropic_messages":
+        system_parts = [
+            str(m.get("content") or "") for m in request.messages if m.get("role") == "system"
+        ]
+        non_sys = [
+            {"role": str(m.get("role") or "user"), "content": str(m.get("content") or "")}
+            for m in request.messages
+            if m.get("role") != "system"
+        ]
+        payload = {
+            "model": request.model.model_slug,
+            "messages": non_sys,
+            "temperature": float(request.temperature),
+            "max_tokens": int(request.max_tokens),
+        }
+        if system_parts:
+            payload["system"] = "\n\n".join(system_parts)
+        if request.model.supports_reasoning_param:
+            if request.reasoning_enabled:
+                payload["thinking"] = {
+                    "type": "enabled",
+                    "budget_tokens": max(1024, int(request.max_tokens) // 2),
+                }
+            else:
+                payload["thinking"] = {"type": "disabled"}
+        return payload
+
+    payload = {
         "model": request.model.model_slug,
         "messages": [dict(m) for m in request.messages],
         "temperature": float(request.temperature),
@@ -89,32 +140,98 @@ def build_chat_payload(request: GatewayRequest) -> dict[str, Any]:
         "max_tokens": int(request.max_tokens),
     }
     if request.model.gateway == "openrouter":
-        payload["provider"] = {
+        provider_cfg: dict[str, Any] = {
             "order": [request.model.endpoint_pin],
             "allow_fallbacks": False,
-            "quantizations": [request.model.quantization_pin],
             "require_parameters": True,
         }
-        payload["reasoning"] = {"enabled": bool(request.reasoning_enabled)}
+        q = request.model.quantization_pin
+        if q and q.lower() != "unknown":
+            provider_cfg["quantizations"] = [q]
+        payload["provider"] = provider_cfg
+        if request.model.supports_reasoning_param:
+            payload["reasoning"] = {"enabled": bool(request.reasoning_enabled)}
     elif request.model.gateway == "opencode":
-        payload["reasoning"] = {"enabled": bool(request.reasoning_enabled)}
+        if request.model.supports_reasoning_param:
+            if request.model.reasoning_off_mode == "effort_none":
+                payload["reasoning_effort"] = "medium" if request.reasoning_enabled else "none"
+            elif request.model.reasoning_off_mode != "omit":
+                payload["reasoning"] = {"enabled": bool(request.reasoning_enabled)}
     return payload
 
 
-def _extract_usage(raw: dict[str, Any]) -> tuple[int, int, int, float | None]:
+def _extract_usage(
+    raw: dict[str, Any], protocol: str = "chat_completions"
+) -> tuple[int, int, int, float | None]:
     usage = raw.get("usage") or {}
-    prompt_tokens = int(usage.get("prompt_tokens", 0) or 0)
-    completion_tokens = int(usage.get("completion_tokens", 0) or 0)
-    details = usage.get("completion_tokens_details") or {}
-    reasoning_tokens = int(
-        details.get("reasoning_tokens", usage.get("reasoning_tokens", 0)) or 0
-    )
+    if protocol == "responses":
+        prompt_tokens = int(usage.get("input_tokens", usage.get("prompt_tokens", 0)) or 0)
+        completion_tokens = int(
+            usage.get("output_tokens", usage.get("completion_tokens", 0)) or 0
+        )
+        out_details = (
+            usage.get("output_tokens_details") or usage.get("completion_tokens_details") or {}
+        )
+        reasoning_tokens = int(
+            out_details.get("reasoning_tokens", usage.get("reasoning_tokens", 0)) or 0
+        )
+    elif protocol == "anthropic_messages":
+        prompt_tokens = int(usage.get("input_tokens", usage.get("prompt_tokens", 0)) or 0)
+        completion_tokens = int(
+            usage.get("output_tokens", usage.get("completion_tokens", 0)) or 0
+        )
+        reasoning_tokens = int(usage.get("reasoning_tokens", 0) or 0)
+    else:
+        prompt_tokens = int(usage.get("prompt_tokens", 0) or 0)
+        completion_tokens = int(usage.get("completion_tokens", 0) or 0)
+        details = usage.get("completion_tokens_details") or {}
+        reasoning_tokens = int(
+            details.get("reasoning_tokens", usage.get("reasoning_tokens", 0)) or 0
+        )
     raw_cost = usage.get("cost")
     gateway_usd = float(raw_cost) if raw_cost is not None else None
     return prompt_tokens, completion_tokens, reasoning_tokens, gateway_usd
 
 
-def _extract_message(raw: dict[str, Any]) -> tuple[str, str | None]:
+def _extract_message(
+    raw: dict[str, Any], protocol: str = "chat_completions"
+) -> tuple[str, str | None]:
+    if protocol == "responses":
+        text_parts: list[str] = []
+        reasoning_parts: list[str] = []
+        if isinstance(raw.get("output_text"), str) and raw["output_text"]:
+            text_parts.append(raw["output_text"])
+        for item in raw.get("output") or []:
+            if not isinstance(item, dict):
+                continue
+            item_type = item.get("type")
+            if item_type == "reasoning":
+                for s in item.get("summary") or []:
+                    if isinstance(s, dict) and s.get("text"):
+                        reasoning_parts.append(str(s["text"]))
+            for part in item.get("content") or []:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") in ("output_text", "text") and part.get("text"):
+                    if not raw.get("output_text"):
+                        text_parts.append(str(part["text"]))
+                elif part.get("type") in ("reasoning_text", "thinking") and part.get("text"):
+                    reasoning_parts.append(str(part["text"]))
+        return "\n".join(text_parts), ("\n".join(reasoning_parts) if reasoning_parts else None)
+
+    if protocol == "anthropic_messages":
+        text_parts = []
+        thinking_parts = []
+        for block in raw.get("content") or []:
+            if not isinstance(block, dict):
+                continue
+            btype = block.get("type")
+            if btype == "text" and block.get("text") is not None:
+                text_parts.append(str(block["text"]))
+            elif btype in ("thinking", "redacted_thinking"):
+                thinking_parts.append(str(block.get("thinking") or block.get("data") or "thinking"))
+        return "\n".join(text_parts), ("\n".join(thinking_parts) if thinking_parts else None)
+
     choices = raw.get("choices") or []
     if not choices:
         return "", None
@@ -153,15 +270,30 @@ class GatewayAdapter:
             return self._api_key
         return os.environ.get(self.gateway_config.api_key_env, "")
 
-    def _headers(self) -> dict[str, str]:
+    def _headers(self, protocol: str = "chat_completions") -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
+        if self.gateway_config.user_agent:
+            headers["User-Agent"] = self.gateway_config.user_agent
+        if self.gateway_config.session_header_name:
+            headers[self.gateway_config.session_header_name] = (
+                self.gateway_config.session_id or "nlp-eval-session"
+            )
         token = self._resolve_api_key()
         if token:
             headers["Authorization"] = f"Bearer {token}"
+            if protocol == "anthropic_messages":
+                headers["x-api-key"] = token
+        if protocol == "anthropic_messages":
+            headers["anthropic-version"] = "2023-06-01"
         return headers
 
-    def _chat_url(self) -> str:
-        return f"{self.gateway_config.base_url.rstrip('/')}/chat/completions"
+    def _endpoint_url(self, request: GatewayRequest) -> str:
+        base = (request.model.api_base_url or self.gateway_config.base_url).rstrip("/")
+        if request.model.api_protocol == "responses":
+            return f"{base}/responses"
+        if request.model.api_protocol == "anthropic_messages":
+            return f"{base}/messages"
+        return f"{base}/chat/completions"
 
     async def complete(self, request: GatewayRequest) -> GatewayResponse:
         est_input = estimate_rendered_messages_tokens(request.messages)
@@ -201,22 +333,30 @@ class GatewayAdapter:
                 )
 
         payload = build_chat_payload(request)
-        worst_case = compute_worst_case_call_usd(
-            max_input_tokens=request.max_input_tokens,
-            max_output_tokens=request.max_tokens,
-            input_usd_per_1m=request.model.input_usd_per_1m,
-            output_usd_per_1m=request.model.output_usd_per_1m,
+        is_quota = request.model.billing_mode == "subscription_quota"
+        worst_case = (
+            0.0
+            if is_quota
+            else compute_worst_case_call_usd(
+                max_input_tokens=request.max_input_tokens,
+                max_output_tokens=request.max_tokens,
+                input_usd_per_1m=request.model.input_usd_per_1m,
+                output_usd_per_1m=request.model.output_usd_per_1m,
+            )
         )
         raw, latency_ms, reservation_id = await self._post_with_budgeted_retries(
-            url=self._chat_url(),
+            url=self._endpoint_url(request),
             payload=payload,
             request=request,
             cache_key=cache_key,
             worst_case_usd=worst_case,
         )
 
-        prompt_tokens, completion_tokens, reasoning_tokens, gateway_usd = _extract_usage(raw)
-        content, reasoning_content = _extract_message(raw)
+        proto = request.model.api_protocol
+        prompt_tokens, completion_tokens, reasoning_tokens, gateway_usd = _extract_usage(
+            raw, protocol=proto
+        )
+        content, reasoning_content = _extract_message(raw, protocol=proto)
         snapshot_usd = compute_usd(
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
@@ -247,7 +387,9 @@ class GatewayAdapter:
         )
 
         if self.budget_ledger is not None and reservation_id is not None:
-            actual_usd = gateway_usd if gateway_usd is not None else snapshot_usd
+            actual_usd = (
+                0.0 if is_quota else (gateway_usd if gateway_usd is not None else snapshot_usd)
+            )
             await self.budget_ledger.commit(reservation_id, actual_usd, cost_record)
 
         if self.cache is not None:
@@ -297,7 +439,9 @@ class GatewayAdapter:
 
                 started = time.perf_counter()
                 try:
-                    resp = await client.post(url, json=payload, headers=self._headers())
+                    resp = await client.post(
+                        url, json=payload, headers=self._headers(request.model.api_protocol)
+                    )
                 except (httpx.TimeoutException, httpx.TransportError) as exc:
                     elapsed_ms = max(0, int((time.perf_counter() - started) * 1000))
                     # Ambiguous dispatch (may have been billed upstream): commit conservative charge
@@ -349,8 +493,8 @@ class GatewayAdapter:
                 await client.aclose()
 
     async def fetch_models_catalog(self) -> list[dict[str, Any]]:
-        """Query the gateway's /models endpoint and return raw model metadata entries."""
-        url = f"{self.gateway_config.base_url.rstrip('/')}/models"
+        """Query the gateway's models catalog endpoint and return raw metadata entries."""
+        url = self.gateway_config.models_url or f"{self.gateway_config.base_url.rstrip('/')}/models"
         own_client = self._external_client is None
         client = (
             httpx.AsyncClient(timeout=self.gateway_config.timeout_seconds)

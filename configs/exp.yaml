@@ -1,7 +1,9 @@
-# Experiment configuration for "What Small Coding Models Can and Cannot Do"
-# Live catalog, OpenRouter endpoints, and HuggingFace revisions verified on 2026-12-04.
-# Budget projection (full 464 Task Instances): ~$10.60 expected / ~$25.10 worst-case (< $40.00 hard cap).
-# Pilot projection (--subset pilot, 15 tasks): ~$0.35 expected / ~$0.85 worst-case.
+# Final 2026 Experiment Configuration: "What Small Coding Models Can and Cannot Do"
+# 11-model Dense vs. MoE cost-efficiency ladder + Iterative Mutation Reward-Hacking Audit.
+# Live OpenRouter /endpoints and OpenCode Go /inference/go/v1/models verified on 2026-12-04.
+# OpenRouter cash projection (464 tasks + 20% reserve): ~$6.47 expected / ~$15.70 worst-case.
+# OpenCode Go models run on subscription quota ($0 cash; official list USD logged for Pareto plots).
+# 15-task paid pilot projection (--subset pilot): ~$0.20-$0.25 expected (< $0.55 worst-case).
 
 experiment_id: exp-main-2026
 seed: 2026
@@ -9,9 +11,8 @@ runs_dir: runs
 subset_mode: pilot
 
 budget:
-  hard_cap_usd: 40.0
-  # Raised from 1200 to 1800 after empirical audit of real LiveCodeBench release_v6 prompts
-  # (2 real statements reach ~1275 conservative tokens before system prompt + starter_code).
+  hard_cap_usd: 20.0
+  # Raised from 1200 to 1800 after empirical audit of real LiveCodeBench release_v6 prompts.
   max_input_tokens_code_gen: 1800
   max_input_tokens_repair: 3000
   max_repair_feedback_tokens: 400
@@ -20,71 +21,173 @@ budget:
   max_retries: 2
 
 gateways:
-  opencode:
-    kind: opencode
-    base_url: https://opencode.ai/zen/v1
-    api_key_env: OPENCODE_API_KEY
-    timeout_seconds: 120.0
   openrouter:
     kind: openrouter
     base_url: https://openrouter.ai/api/v1
     api_key_env: OPENROUTER_API_KEY
     timeout_seconds: 120.0
+  opencode_go:
+    kind: opencode
+    base_url: https://opencode.ai/inference/go/openai/v1
+    models_url: https://opencode.ai/inference/go/v1/models
+    api_key_env: OPENCODE_API_KEY
+    timeout_seconds: 120.0
+    user_agent: nlp-eval/0.1
+    session_header_name: x-opencode-session
+    session_id: exp-main-2026
 
 models:
-  # 1. Small Primary (same-family scaling pair with Qwen3.5-27B, bf16 pinned on DeepInfra)
+  # =========================================================================
+  # A. SMALL COST-EFFICIENT MODELS (N=1+16 + self-tests + 2-regime Repair)
+  # =========================================================================
+
+  # A1. Small Dense 1 (9B, primary family with Qwen3.5-27B + LCB Thinking ablation)
   - model_id: qwen3.5-9b
     role: small_primary
+    architecture_type: dense
     gateway: openrouter
     model_slug: qwen/qwen3.5-9b
-    endpoint_pin: deepinfra/bf16
+    endpoint_pin: primeintellect/flex
     quantization_pin: bf16
     total_params: 9653104368
     non_embedding_active_params: 7170000000
     enable_thinking_ablation: true
+    enable_repair_ablation: true
 
-  # 2. Small Secondary (4B parameter tier, bf16 pinned on DeepInfra)
-  - model_id: gemma3-4b
+  # A1. Small Dense 2 (8B pure text, second family)
+  - model_id: granite-4.2-8b
     role: small_secondary
+    architecture_type: dense
     gateway: openrouter
-    model_slug: google/gemma-3-4b-it
-    endpoint_pin: deepinfra/bf16
+    model_slug: ibm-granite/granite-4.2-8b
+    endpoint_pin: coreweave/bf16
     quantization_pin: bf16
-    total_params: 4300079472
-    non_embedding_active_params: 3210000000
+    total_params: 8790000000
+    non_embedding_active_params: 7970000000
     enable_thinking_ablation: false
+    enable_repair_ablation: true
 
-  # 3. Small Cross-Family (8B dense Llama 3.1, fp8 pinned on DeepInfra)
-  - model_id: llama3.1-8b
+  # A2. Small-Active MoE 1 (30B total / 3B active per token)
+  - model_id: nemotron-3.5-lightning
     role: small_secondary
+    architecture_type: moe
     gateway: openrouter
-    model_slug: meta-llama/llama-3.1-8b-instruct
-    endpoint_pin: deepinfra/fp8
-    quantization_pin: fp8
-    total_params: 8030261248
-    non_embedding_active_params: 6979588096
+    model_slug: nvidia/nemotron-3.5-lightning
+    endpoint_pin: darkbloom/int4
+    quantization_pin: int4
+    total_params: 30000000000
+    non_embedding_active_params: 3000000000
     enable_thinking_ablation: false
+    enable_repair_ablation: true
 
-  # 4. Large Same-Family Control (N=1 greedy + LCB thinking ablation, fp8 pinned on DeepInfra)
+  # =========================================================================
+  # B1. MID-TO-LARGE DENSE BASELINES (27B-65B, <= 80B tier, N=1 One-Shot)
+  # =========================================================================
+
+  # Large Dense 1 (27B, same-family step above Qwen3.5-9B + LCB Thinking ablation)
   - model_id: qwen3.5-27b
     role: large_same_family
+    architecture_type: dense
     gateway: openrouter
     model_slug: qwen/qwen3.5-27b
-    endpoint_pin: deepinfra/fp8
+    endpoint_pin: chutes/fp8
     quantization_pin: fp8
     total_params: 27781427952
     non_embedding_active_params: 24790000000
     enable_thinking_ablation: true
 
-  # 5. Frontier Single-Attempt Anchor (N=1 greedy via OpenCode Zen primary)
-  # OpenCode /models omits inline pricing, so explicit fallback rates ($2/$10 per 1M) bound preflight.
-  - model_id: claude-sonnet-5.5
+  # Large Dense 2 (31B independent family)
+  - model_id: gemma-4-31b-it
+    role: large_same_family
+    architecture_type: dense
+    gateway: openrouter
+    model_slug: google/gemma-4-31b-it
+    endpoint_pin: open-inference/bf16
+    quantization_pin: bf16
+    total_params: 31270000000
+    non_embedding_active_params: 29900000000
+
+  # Large Dense 3 (65B, <= 80B dense tier; OpenRouter Together reports quant='unknown')
+  - model_id: ripple-65b-preview
+    role: large_same_family
+    architecture_type: dense
+    gateway: openrouter
+    model_slug: ricursiveai/ripple-65b-preview
+    endpoint_pin: together
+    quantization_pin: unknown
+    total_params: 65000000000
+    non_embedding_active_params: 62000000000
+
+  # =========================================================================
+  # B2. MID-TO-LARGE SPARSE MoE BASELINES (12B-55B Active, N=1 One-Shot)
+  # =========================================================================
+
+  # Mid MoE (120B total / 12B active, direct 4x active step above Nemotron-3.5-Lightning)
+  - model_id: nemotron-3.5-super-vl
+    role: large_same_family
+    architecture_type: moe
+    gateway: openrouter
+    model_slug: nvidia/nemotron-3.5-super-vl
+    endpoint_pin: darkbloom/nvfp4
+    quantization_pin: nvfp4
+    total_params: 120000000000
+    non_embedding_active_params: 12000000000
+
+  # Mid MoE (295B total / 21B active via OpenCode Go chat-completions, effort: none)
+  - model_id: tencent-hy3
+    role: large_same_family
+    architecture_type: moe
+    gateway: opencode_go
+    model_slug: hy3
+    api_protocol: chat_completions
+    api_base_url: https://opencode.ai/inference/go/openai/v1
+    reasoning_off_mode: effort_none
+    billing_mode: subscription_quota
+    total_params: 295000000000
+    non_embedding_active_params: 21000000000
+    fallback_input_usd_per_1m: 0.14
+    fallback_output_usd_per_1m: 0.58
+
+  # Large-Active MoE (550B total / 55B active)
+  - model_id: nemotron-3-ultra-550b-a55b
+    role: large_same_family
+    architecture_type: moe
+    gateway: openrouter
+    model_slug: nvidia/nemotron-3-ultra-550b-a55b
+    endpoint_pin: deepinfra/fp4/flex
+    quantization_pin: fp4
+    total_params: 550000000000
+    non_embedding_active_params: 55000000000
+
+  # =========================================================================
+  # C. FRONTIER BASELINES (N=1 One-Shot via OpenCode Go subscription quota)
+  # =========================================================================
+
+  # Frontier Flagship (OpenCode Go Anthropic Messages API, thinking: disabled)
+  - model_id: qwen4-max
     role: large_frontier
-    gateway: opencode
-    model_slug: claude-sonnet-5-5
-    fallback_input_usd_per_1m: 2.0
-    fallback_output_usd_per_1m: 10.0
-    enable_thinking_ablation: false
+    architecture_type: frontier
+    gateway: opencode_go
+    model_slug: qwen4-max
+    api_protocol: anthropic_messages
+    api_base_url: https://opencode.ai/inference/go/anthropic/v1
+    reasoning_off_mode: anthropic_disabled
+    billing_mode: subscription_quota
+    fallback_input_usd_per_1m: 1.50
+    fallback_output_usd_per_1m: 4.50
+
+  # Frontier Efficient (OpenCode Go OpenAI Responses API, reasoning.effort: none)
+  - model_id: gpt-6-luna
+    role: large_frontier
+    architecture_type: frontier
+    gateway: opencode_go
+    model_slug: gpt-6-luna
+    api_protocol: responses
+    api_base_url: https://opencode.ai/inference/go/openai/v1
+    reasoning_off_mode: effort_none
+    billing_mode: subscription_quota
+    fallback_input_usd_per_1m: 0.10
+    fallback_output_usd_per_1m: 0.50
 
 benchmarks:
   humaneval_plus_count: 164

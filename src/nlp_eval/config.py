@@ -6,7 +6,15 @@ from typing import Literal
 import yaml
 from pydantic import Field, model_validator
 
-from nlp_eval.schemas import GatewayKind, ModelRole, StrictModel
+from nlp_eval.schemas import (
+    ApiProtocol,
+    ArchitectureType,
+    BillingMode,
+    GatewayKind,
+    ModelRole,
+    ReasoningOffMode,
+    StrictModel,
+)
 
 
 class BudgetConfig(StrictModel):
@@ -22,22 +30,32 @@ class BudgetConfig(StrictModel):
 class GatewayConfig(StrictModel):
     kind: GatewayKind
     base_url: str = Field(min_length=1)
+    models_url: str | None = None
     api_key_env: str = Field(min_length=1)
     timeout_seconds: float = Field(default=120.0, gt=0.0)
+    user_agent: str | None = None
+    session_header_name: str | None = None
+    session_id: str | None = None
 
 
 class ModelSpec(StrictModel):
     model_id: str = Field(min_length=1)
     role: ModelRole
+    architecture_type: ArchitectureType = "dense"
     gateway: str = Field(min_length=1)
     model_slug: str = Field(min_length=1)
     endpoint_pin: str | None = None
     quantization_pin: str | None = None
+    api_protocol: ApiProtocol | None = None
+    api_base_url: str | None = None
+    reasoning_off_mode: ReasoningOffMode | None = None
+    billing_mode: BillingMode = "per_token"
     total_params: int | None = Field(default=None, gt=0)
     non_embedding_active_params: int | None = Field(default=None, gt=0)
     fallback_input_usd_per_1m: float | None = Field(default=None, ge=0.0)
     fallback_output_usd_per_1m: float | None = Field(default=None, ge=0.0)
     enable_thinking_ablation: bool = False
+    enable_repair_ablation: bool = False
 
 
 class BenchmarksConfig(StrictModel):

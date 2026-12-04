@@ -176,9 +176,14 @@ async def run_repair(
     trajectories: list[RepairTrajectoryRecord] = []
 
     for locked_model in models_lock.models:
-        if locked_model.role != "small_primary":
-            continue
         spec = specs_by_id[locked_model.model_id]
+        run_for_model = bool(
+            locked_model.enable_repair_ablation
+            or spec.enable_repair_ablation
+            or locked_model.role == "small_primary"
+        )
+        if not run_for_model:
+            continue
         adapter = adapters[spec.gateway]
 
         for task_instance_id, task in sorted(tasks_by_id.items()):

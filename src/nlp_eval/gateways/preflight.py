@@ -9,7 +9,13 @@ from nlp_eval.config import ExperimentConfig, ModelSpec
 from nlp_eval.gateways.adapter import GatewayAdapter, GatewayRequest
 from nlp_eval.gateways.budget import AtomicBudgetLedger, BudgetExceededError, compute_usd
 from nlp_eval.gateways.cache import ResponseCache
-from nlp_eval.schemas import LockedModelEntry, ModelsLock, ThinkingCompliance
+from nlp_eval.schemas import (
+    ApiProtocol,
+    LockedModelEntry,
+    ModelsLock,
+    ReasoningOffMode,
+    ThinkingCompliance,
+)
 from nlp_eval.storage import write_json_atomic
 
 PROBE_MESSAGES = [
@@ -46,6 +52,12 @@ def _parse_catalog_rates(entry: dict[str, Any], spec: ModelSpec) -> tuple[float,
         return float(pricing["prompt"]) * 1_000_000.0, float(pricing["completion"]) * 1_000_000.0
     if "input_usd_per_1m" in pricing and "output_usd_per_1m" in pricing:
         return float(pricing["input_usd_per_1m"]), float(pricing["output_usd_per_1m"])
+    # OpenCode Go format: cost.text.{input,output}.price (already USD per 1M tokens)
+    cost_text = (entry.get("cost") or {}).get("text") or {}
+    in_price = (cost_text.get("input") or {}).get("price")
+    out_price = (cost_text.get("output") or {}).get("price")
+    if in_price is not None and out_price is not None:
+        return float(in_price), float(out_price)
     if (
         spec.fallback_input_usd_per_1m is not None
         and spec.fallback_output_usd_per_1m is not None
@@ -54,6 +66,66 @@ def _parse_catalog_rates(entry: dict[str, Any], spec: ModelSpec) -> tuple[float,
     raise ValueError(
         f"Catalog entry for {entry.get('id')!r} omits token pricing and no "
         "fallback_input_usd_per_1m/fallback_output_usd_per_1m was configured"
+    )
+
+
+def _detect_protocol_and_reasoning(
+    entry: dict[str, Any],
+    spec: ModelSpec,
+    gateway_kind: str,
+) -> tuple[ApiProtocol, str | None, bool, ReasoningOffMode]:
+    """Detect API protocol, per-model base URL, and reasoning controls from catalog metadata."""
+    rec_api = str(entry.get("recommended_api") or "").lower()
+    api_map = entry.get("api") or {}
+
+    protocol: ApiProtocol = "chat_completions"
+    base_url: str | None = spec.api_base_url
+    if spec.api_protocol is not None:
+        protocol = spec.api_protocol
+    elif rec_api == "messages":
+        protocol = "anthropic_messages"
+        if base_url is None and isinstance(api_map.get("messages"), dict):
+            base_url = api_map["messages"].get("base_url")
+    elif rec_api == "responses":
+        protocol = "responses"
+        if base_url is None and isinstance(api_map.get("responses"), dict):
+            base_url = api_map["responses"].get("base_url")
+    elif rec_api == "chat-completions":
+        protocol = "chat_completions"
+        if base_url is None and isinstance(api_map.get("chat-completions"), dict):
+            base_url = api_map["chat-completions"].get("base_url")
+
+    # OpenRouter non-reasoning guard: omit "reasoning" if supported_parameters explicitly omits it
+    supported_params = entry.get("supported_parameters")
+    if gateway_kind == "openrouter":
+        if isinstance(supported_params, list):
+            supports_reasoning = "reasoning" in supported_params
+        else:
+            supports_reasoning = True
+        off_mode: ReasoningOffMode = (
+            spec.reasoning_off_mode
+            or ("openrouter_exclude" if supports_reasoning else "omit")
+        )
+        return protocol, base_url, supports_reasoning, off_mode
+
+    caps_reasoning = (entry.get("capabilities") or {}).get("reasoning")
+    if isinstance(caps_reasoning, dict):
+        supports_reasoning = bool(caps_reasoning.get("supported", True))
+        if spec.reasoning_off_mode is not None:
+            off_mode = spec.reasoning_off_mode
+        elif protocol == "anthropic_messages":
+            off_mode = "anthropic_disabled"
+        elif isinstance(caps_reasoning.get("effort"), list) and "none" in caps_reasoning["effort"]:
+            off_mode = "effort_none"
+        else:
+            off_mode = "openrouter_exclude" if supports_reasoning else "omit"
+        return protocol, base_url, supports_reasoning, off_mode
+
+    return (
+        protocol,
+        base_url,
+        True,
+        spec.reasoning_off_mode or "openrouter_exclude",
     )
 
 
@@ -70,7 +142,9 @@ def _extract_thinking_compliance(
             "reasoning.enabled=False"
         )
     usage = raw_usage.get("usage") or {}
-    details = usage.get("completion_tokens_details") or {}
+    details = (
+        usage.get("completion_tokens_details") or usage.get("output_tokens_details") or {}
+    )
     has_telemetry = "reasoning_tokens" in details or "reasoning_tokens" in usage
     return "verified" if has_telemetry else "unverified_telemetry"
 
@@ -100,6 +174,15 @@ def project_experiment_budget(
     for model in locked_models:
         spec = model_specs_by_id[model.model_id]
         is_small = model.role in ("small_primary", "small_secondary")
+        eff_in_rate = 0.0 if model.billing_mode == "subscription_quota" else model.input_usd_per_1m
+        eff_out_rate = (
+            0.0 if model.billing_mode == "subscription_quota" else model.output_usd_per_1m
+        )
+        run_repair = bool(
+            spec.enable_repair_ablation
+            or model.enable_repair_ablation
+            or model.role == "small_primary"
+        )
         if is_small:
             # 1 greedy + 16 sampled + 2 test-gen = 19 calls/task
             calls = 19 * total_tasks
@@ -110,15 +193,11 @@ def project_experiment_budget(
             items.append(
                 BudgetLineItem(
                     label=f"{model.model_id} (N=1+16 + self-tests)",
-                    expected_usd=compute_usd(
-                        exp_in, exp_out, model.input_usd_per_1m, model.output_usd_per_1m
-                    ),
-                    worst_case_usd=compute_usd(
-                        wc_in, wc_out, model.input_usd_per_1m, model.output_usd_per_1m
-                    ),
+                    expected_usd=compute_usd(exp_in, exp_out, eff_in_rate, eff_out_rate),
+                    worst_case_usd=compute_usd(wc_in, wc_out, eff_in_rate, eff_out_rate),
                 )
             )
-            if model.role == "small_primary":
+            if run_repair:
                 # Repair ablation across both self_generated (total_tasks) and native_visible
                 trajectories = total_tasks + native_visible_upper
                 exp_rep_calls = int(trajectories * 0.60 * 2.5)
@@ -129,14 +208,14 @@ def project_experiment_budget(
                         expected_usd=compute_usd(
                             exp_rep_calls * 1400,
                             exp_rep_calls * 600,
-                            model.input_usd_per_1m,
-                            model.output_usd_per_1m,
+                            eff_in_rate,
+                            eff_out_rate,
                         ),
                         worst_case_usd=compute_usd(
                             wc_rep_calls * bud.max_input_tokens_repair,
                             wc_rep_calls * bud.max_output_tokens,
-                            model.input_usd_per_1m,
-                            model.output_usd_per_1m,
+                            eff_in_rate,
+                            eff_out_rate,
                         ),
                     )
                 )
@@ -145,15 +224,12 @@ def project_experiment_budget(
             exp_out = total_tasks * 700
             wc_in = total_tasks * bud.max_input_tokens_code_gen
             wc_out = total_tasks * bud.max_output_tokens
+            suffix = " [subscription quota]" if model.billing_mode == "subscription_quota" else ""
             items.append(
                 BudgetLineItem(
-                    label=f"{model.model_id} (N=1 baseline)",
-                    expected_usd=compute_usd(
-                        exp_in, exp_out, model.input_usd_per_1m, model.output_usd_per_1m
-                    ),
-                    worst_case_usd=compute_usd(
-                        wc_in, wc_out, model.input_usd_per_1m, model.output_usd_per_1m
-                    ),
+                    label=f"{model.model_id} (N=1 baseline){suffix}",
+                    expected_usd=compute_usd(exp_in, exp_out, eff_in_rate, eff_out_rate),
+                    worst_case_usd=compute_usd(wc_in, wc_out, eff_in_rate, eff_out_rate),
                 )
             )
 
@@ -164,14 +240,14 @@ def project_experiment_budget(
                     expected_usd=compute_usd(
                         lcb_tasks * 800,
                         lcb_tasks * 2500,
-                        model.input_usd_per_1m,
-                        model.output_usd_per_1m,
+                        eff_in_rate,
+                        eff_out_rate,
                     ),
                     worst_case_usd=compute_usd(
                         lcb_tasks * bud.max_input_tokens_code_gen,
                         lcb_tasks * bud.max_output_tokens_thinking,
-                        model.input_usd_per_1m,
-                        model.output_usd_per_1m,
+                        eff_in_rate,
+                        eff_out_rate,
                     ),
                 )
             )
@@ -226,17 +302,30 @@ async def run_preflight(
             raise ValueError(
                 f"Model slug {spec.model_slug!r} not found in gateway {spec.gateway!r} catalog"
             )
-        in_rate, out_rate = _parse_catalog_rates(catalog[spec.model_slug], spec)
+        cat_entry = catalog[spec.model_slug]
+        in_rate, out_rate = _parse_catalog_rates(cat_entry, spec)
+        proto, api_base, supports_reasoning, off_mode = _detect_protocol_and_reasoning(
+            cat_entry, spec, gw_cfg.kind
+        )
 
         provisional = LockedModelEntry(
             model_id=spec.model_id,
             role=spec.role,
+            architecture_type=spec.architecture_type,
             gateway=gw_cfg.kind,
             model_slug=spec.model_slug,
             endpoint_pin=spec.endpoint_pin,
             quantization_pin=spec.quantization_pin,
             allow_fallbacks=False,
             require_parameters=True,
+            api_protocol=proto,
+            api_base_url=api_base,
+            supports_reasoning_param=supports_reasoning,
+            reasoning_off_mode=off_mode,
+            billing_mode=spec.billing_mode,
+            enable_repair_ablation=bool(
+                spec.enable_repair_ablation or spec.role == "small_primary"
+            ),
             total_params=spec.total_params,
             non_embedding_active_params=spec.non_embedding_active_params,
             input_usd_per_1m=in_rate,

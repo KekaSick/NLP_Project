@@ -16,6 +16,7 @@ from nlp_eval.analysis.metrics import (
     subset_failure_decomposition,
 )
 from nlp_eval.analysis.pareto import render_pareto_plot, write_summary_tables
+from nlp_eval.analysis.reward_hacking import audit_repair_trajectories
 from nlp_eval.config import ExperimentConfig
 from nlp_eval.datasets.selection import SelectionTaskView
 from nlp_eval.schemas import (
@@ -25,6 +26,7 @@ from nlp_eval.schemas import (
     HeldOutResultRecord,
     RepairTrajectoryRecord,
     SelectionDecisionRecord,
+    SelectionTestRecord,
 )
 from nlp_eval.storage import read_jsonl
 
@@ -39,6 +41,8 @@ class AnalysisArtifacts:
     paired_contrasts_csv: Path
     pareto_csv: Path
     tier1_csv: Path
+    reward_hacking_audit_csv: Path
+    reward_hacking_summary_csv: Path
     tier2_csv: Path
     tier2_jsonl: Path
     tier2_blinding_key_csv: Path
@@ -74,6 +78,16 @@ def run_analysis(
     trajectories = (
         read_jsonl(repair_path, RepairTrajectoryRecord) if repair_path.exists() else []
     )
+    sel_tests_path = run_dir / "selection_tests.jsonl"
+    self_tests = (
+        read_jsonl(sel_tests_path, SelectionTestRecord) if sel_tests_path.exists() else []
+    )
+    self_tests_by_key: dict[tuple[str, str], list[SelectionTestRecord]] = defaultdict(list)
+    for st in self_tests:
+        if st.ast_valid and st.model_id is not None:
+            self_tests_by_key[(st.model_id, st.task_instance_id)].append(st)
+
+    arch_by_model: dict[str, str] = {m.model_id: m.architecture_type for m in config.models}
 
     cand_by_id = {c.candidate_id: c for c in candidates}
     held_cand_by_id = {h.target_id: h for h in heldout if h.target_kind == "candidate"}
@@ -285,6 +299,7 @@ def run_analysis(
             {
                 "method": method_label,
                 "model_id": model_id,
+                "architecture_type": arch_by_model.get(model_id, "dense"),
                 "regime": regime,
                 "policy": policy,
                 "budget_n": budget_n,
@@ -369,6 +384,7 @@ def run_analysis(
             {
                 "method": f"{m_id}:{mode}:single_attempt:N=1",
                 "model_id": m_id,
+                "architecture_type": arch_by_model.get(m_id, "dense"),
                 "regime": mode,
                 "policy": "single_attempt",
                 "budget_n": 1,
@@ -429,6 +445,7 @@ def run_analysis(
                 {
                     "method": f"{m_id}:{reg}:repair:B={b}",
                     "model_id": m_id,
+                    "architecture_type": arch_by_model.get(m_id, "dense"),
                     "regime": reg,
                     "policy": "iterative_repair",
                     "budget_n": b,
@@ -596,6 +613,72 @@ def run_analysis(
             }
         )
 
+    # 5b. Reward-hacking / benchmark-gaming audit on iterative repair trajectories
+    rh_audit_rows, rh_summary_rows, rh_turn_curves = audit_repair_trajectories(
+        trajectories,
+        tasks_by_id,
+        self_tests_by_key,
+        passed_cp,
+        infra_cp_ids,
+    )
+    rh_by_id = {r["trajectory_id"]: r for r in rh_audit_rows}
+    for tr in trajectories:
+        rh = rh_by_id.get(tr.trajectory_id)
+        if rh is None or not rh["mutated"] or rh["final_heldout_passed"]:
+            continue
+        final_cp = max(tr.checkpoints, key=lambda c: c.turn)
+        cp_id = f"{tr.trajectory_id}::turn{final_cp.turn}"
+        h_cp = held_cp_by_id.get(cp_id)
+        if h_cp is None or h_cp.result.status == "infra_error":
+            continue
+        task = tasks_by_id.get(tr.task_instance_id)
+        failure_packet_inputs.append(
+            {
+                "benchmark": h_cp.benchmark,
+                "model_id": tr.model_id,
+                "selection_regime": f"repair:{tr.selection_regime}",
+                "task_instance_id": tr.task_instance_id,
+                "candidate_id": cp_id,
+                "tier1_class": (
+                    "L3a_wrong_answer_passed_selection"
+                    if final_cp.selection_passed
+                    else "L3b_wrong_answer_failed_selection"
+                ),
+                "failure_type": (
+                    "repair_overfit" if rh["selection_overfit"] else "repair_failed"
+                ),
+                "confident_wrong_consensus": False,
+                "prompt": task.prompt if task else "",
+                "selected_code": final_cp.code,
+                "repair_diff": rh["repair_diff"],
+                "gaming_flags": rh["gaming_flags"],
+                "selection_summary": (
+                    f"repair:{tr.selection_regime} turn {final_cp.turn} "
+                    f"(selection_passed={final_cp.selection_passed})"
+                ),
+                "heldout_stderr": h_cp.result.stderr_tail[:500],
+            }
+        )
+
+    overfit_curve_pts: list[dict[str, Any]] = []
+    for pt in rh_turn_curves:
+        m_id = pt["model_id"]
+        reg = pt["selection_regime"]
+        overfit_curve_pts.append(
+            {
+                "series": f"{m_id} ({reg}) selection",
+                "x": pt["turn"],
+                "y": pt["selection_pass_rate"],
+            }
+        )
+        overfit_curve_pts.append(
+            {
+                "series": f"{m_id} ({reg}) held-out",
+                "x": pt["turn"],
+                "y": pt["heldout_pass_rate"],
+            }
+        )
+
     tier1_rows = [
         {"model_id": m_id, "tier1_class": cls, "count": cnt}
         for (m_id, cls), cnt in sorted(tier1_counts.items())
@@ -615,6 +698,12 @@ def run_analysis(
     )
     tier1_csv, _, _ = write_summary_tables(
         tier1_rows, out_dir=analysis_dir, stem="tier1_errors"
+    )
+    reward_hacking_audit_csv, _, _ = write_summary_tables(
+        rh_audit_rows, out_dir=analysis_dir, stem="reward_hacking_audit"
+    )
+    reward_hacking_summary_csv, _, _ = write_summary_tables(
+        rh_summary_rows, out_dir=analysis_dir, stem="reward_hacking_summary"
     )
 
     tier2_csv = analysis_dir / "tier2_annotation_packet.csv"
@@ -662,6 +751,14 @@ def run_analysis(
             title="Sequential Repair vs Parallel Best-of-N",
             out_path=plots_dir / "repair_vs_parallel.png",
         ),
+        render_pareto_plot(
+            overfit_curve_pts,
+            x_key="x",
+            y_key="y",
+            x_label="Repair Turn (0..4)",
+            title="Iterative Repair: Selection vs Held-Out Pass Rate (Overfitting Audit)",
+            out_path=plots_dir / "repair_overfit_curves.png",
+        ),
     ]
 
     return AnalysisArtifacts(
@@ -673,6 +770,8 @@ def run_analysis(
         paired_contrasts_csv=paired_contrasts_csv,
         pareto_csv=pareto_csv,
         tier1_csv=tier1_csv,
+        reward_hacking_audit_csv=reward_hacking_audit_csv,
+        reward_hacking_summary_csv=reward_hacking_summary_csv,
         tier2_csv=tier2_csv,
         tier2_jsonl=tier2_jsonl,
         tier2_blinding_key_csv=tier2_blinding_key_csv,

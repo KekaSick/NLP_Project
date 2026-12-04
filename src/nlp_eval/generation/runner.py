@@ -8,9 +8,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
+from nlp_eval.cache_key import CacheKeyInput, build_cache_key
 from nlp_eval.config import ExperimentConfig, ModelSpec
 from nlp_eval.datasets.selection import SelectionTaskView
-from nlp_eval.gateways.adapter import GatewayAdapter, GatewayRequest
+from nlp_eval.gateways.adapter import GatewayAdapter, GatewayAPIError, GatewayRequest
 from nlp_eval.gateways.budget import AtomicBudgetLedger
 from nlp_eval.gateways.cache import ResponseCache
 from nlp_eval.generation.extract import (
@@ -20,6 +21,17 @@ from nlp_eval.generation.extract import (
 from nlp_eval.generation.prompts import build_code_messages, build_self_test_messages
 from nlp_eval.schemas import CandidateRecord, ModelsLock, SelectionTestRecord
 from nlp_eval.storage import read_json, read_jsonl, write_jsonl_atomic
+
+
+def _is_policy_refusal(exc: GatewayAPIError) -> bool:
+    """Detect upstream safety/usage-policy prompt refusals (HTTP 400 invalid_prompt)."""
+    if exc.status_code != 400:
+        return False
+    msg = str(exc).lower()
+    return any(
+        tok in msg
+        for tok in ("invalid_prompt", "usage policy", "content_filter", "safety", "policy")
+    )
 
 
 def select_pilot_subset(views: list[SelectionTaskView]) -> list[SelectionTaskView]:
@@ -70,7 +82,7 @@ async def run_generate(
     subset: Literal["pilot", "full"] = "full",
     ablation: Literal["main", "thinking"] = "main",
     pool_size: int = 16,
-    max_concurrency: int = 12,
+    max_concurrency: int = 6,
     adapters_by_gateway: dict[str, GatewayAdapter] | None = None,
 ) -> list[CandidateRecord]:
     """Generate Candidate Pools (or LiveCodeBench thinking ablation) into candidates.jsonl."""
@@ -171,21 +183,57 @@ async def run_generate(
             messages = build_code_messages(task)
             temp = 0.0 if mode == "greedy" else 0.7
             top_p = 1.0 if mode == "greedy" else 0.95
+            req = GatewayRequest(
+                model=lm,
+                stage="code_gen",
+                messages=messages,
+                temperature=temp,
+                top_p=top_p,
+                max_tokens=config.budget.max_output_tokens,
+                max_input_tokens=config.budget.max_input_tokens_code_gen,
+                reasoning_enabled=False,
+                sample_idx=sample_idx,
+                cache_stage_tag=f"code_gen:{mode}",
+            )
             async with sem:
-                resp = await adp.complete(
-                    GatewayRequest(
-                        model=lm,
-                        stage="code_gen",
-                        messages=messages,
-                        temperature=temp,
-                        top_p=top_p,
-                        max_tokens=config.budget.max_output_tokens,
-                        max_input_tokens=config.budget.max_input_tokens_code_gen,
-                        reasoning_enabled=False,
-                        sample_idx=sample_idx,
-                        cache_stage_tag=f"code_gen:{mode}",
+                try:
+                    resp = await adp.complete(req)
+                except GatewayAPIError as exc:
+                    if not _is_policy_refusal(exc):
+                        raise
+                    refusal_key = build_cache_key(
+                        CacheKeyInput(
+                            gateway=lm.gateway,
+                            model_slug=lm.model_slug,
+                            endpoint_pin=lm.endpoint_pin,
+                            quantization_pin=lm.quantization_pin,
+                            stage=f"code_gen:{mode}",
+                            messages=messages,
+                            temperature=temp,
+                            top_p=top_p,
+                            max_tokens=config.budget.max_output_tokens,
+                            reasoning_config={"enabled": False},
+                            sample_idx=sample_idx,
+                        )
                     )
-                )
+                    return CandidateRecord(
+                        candidate_id=cid,
+                        task_instance_id=task.task_instance_id,
+                        task_id=task.task_id,
+                        benchmark=task.benchmark,
+                        variant=task.variant,
+                        model_id=lm.model_id,
+                        stage="code_gen",
+                        decoding_mode=mode,
+                        sample_idx=sample_idx,
+                        cache_key=refusal_key,
+                        raw_response=f"[POLICY_REFUSAL] {exc}",
+                        extracted_code="",
+                        extraction_status="empty",
+                        sanitized_code="",
+                        sanitizer_applied=False,
+                        created_at_utc=datetime.now(UTC),
+                    )
             ext = extract_and_sanitize_python(resp.content)
             return CandidateRecord(
                 candidate_id=cid,
@@ -223,7 +271,7 @@ async def run_generate_tests(
     subset: Literal["pilot", "full"] = "full",
     attempts_per_task: int = 2,
     max_tests_per_task: int = 10,
-    max_concurrency: int = 12,
+    max_concurrency: int = 6,
     adapters_by_gateway: dict[str, GatewayAdapter] | None = None,
 ) -> tuple[list[SelectionTestRecord], int]:
     """Synthesize, AST-validate, and deduplicate Self-Generated Tests for small models."""

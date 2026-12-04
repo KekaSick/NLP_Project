@@ -42,12 +42,13 @@ models:
   # =========================================================================
 
   # A1. Small Dense 1 (9B, primary family with Qwen3.5-27B + LCB Thinking ablation)
+  # Switched from primeintellect/flex to pre-planned fallback deepinfra/bf16/flex after pilot 429.
   - model_id: qwen3.5-9b
     role: small_primary
     architecture_type: dense
     gateway: openrouter
     model_slug: qwen/qwen3.5-9b
-    endpoint_pin: primeintellect/flex
+    endpoint_pin: deepinfra/bf16/flex
     quantization_pin: bf16
     total_params: 9653104368
     non_embedding_active_params: 7170000000
@@ -96,14 +97,14 @@ models:
     non_embedding_active_params: 24790000000
     enable_thinking_ablation: true
 
-  # Large Dense 2 (31B independent family)
+  # Large Dense 2 (31B independent family; switched from open-inference/bf16 after status=-5 504)
   - model_id: gemma-4-31b-it
     role: large_same_family
     architecture_type: dense
     gateway: openrouter
     model_slug: google/gemma-4-31b-it
-    endpoint_pin: open-inference/bf16
-    quantization_pin: bf16
+    endpoint_pin: deepinfra/fp8/flex
+    quantization_pin: fp8
     total_params: 31270000000
     non_embedding_active_params: 29900000000
 

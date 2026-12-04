@@ -24,7 +24,6 @@ from nlp_eval.schemas import (
     RepairCheckpoint,
     RepairRegime,
     RepairTrajectoryRecord,
-    SandboxResult,
     SelectionTestRecord,
 )
 from nlp_eval.selection.matrix import build_selection_sandbox_request, resolve_selection_image
@@ -105,18 +104,25 @@ def _evaluate_candidate_on_selection_tests(
     """Run candidate on ALL regime selection tests; return (all_ok, pass_cnt, total, feedback)."""
     cand_for_exec = candidate_stub.model_copy(update={"sanitized_code": code})
     total = len(tests)
-    passed_count = 0
-    first_failure_detail: str | None = None
-
-    for test in tests:
-        req = build_selection_sandbox_request(
+    reqs = [
+        build_selection_sandbox_request(
             cand_for_exec,
             test,
             task,
             image_ref=image_ref,
             config=config,
         )
-        res: SandboxResult = runner.execute(req)
+        for test in tests
+    ]
+    results = (
+        runner.execute_batch(reqs, stop_on_fail=False)
+        if hasattr(runner, "execute_batch")
+        else [runner.execute(r) for r in reqs]
+    )
+    passed_count = 0
+    first_failure_detail: str | None = None
+
+    for test, res in zip(tests, results, strict=True):
         if res.status == "infra_error":
             raise RuntimeError(
                 f"Infrastructure failure during selection test {test.test_id}: "

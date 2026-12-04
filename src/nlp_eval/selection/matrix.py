@@ -6,6 +6,7 @@ ADR-0002 INVARIANT: Never imports final-evaluation modules or reads held-out dat
 import ast
 import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from nlp_eval.config import ExperimentConfig
@@ -167,6 +168,7 @@ def run_selection_matrix(
     *,
     sandbox_runner: DockerSandboxRunner | None = None,
     image_ref: str | None = None,
+    max_workers: int | None = None,
 ) -> list[ExecutionMatrixRecord]:
     """Execute all Candidate Pools against all Selection Tests inside the sandbox."""
     run_dir = Path(config.runs_dir) / config.experiment_id
@@ -187,6 +189,11 @@ def run_selection_matrix(
     )
 
     runner = sandbox_runner or DockerSandboxRunner()
+    eff_workers = (
+        max_workers
+        if max_workers is not None
+        else (1 if sandbox_runner is not None else 6)
+    )
     matrix_path = run_dir / "execution_matrix.jsonl"
     existing = read_jsonl(matrix_path, ExecutionMatrixRecord) if matrix_path.exists() else []
     # Never cache infra_error rows; key resume by content-addressed execution_fingerprint
@@ -202,7 +209,12 @@ def run_selection_matrix(
             continue
         self_by_key.setdefault((st.model_id, st.task_instance_id), []).append(st)
 
-    records: list[ExecutionMatrixRecord] = []
+    records_by_idx: dict[int, ExecutionMatrixRecord] = {}
+    # Group pending tests by candidate so each candidate runs all its tests in ONE container!
+    pending_batches: list[
+        list[tuple[int, CandidateRecord, SelectionTestRecord, SandboxRequest, str]]
+    ] = []
+    job_idx = 0
     for cand in candidates:
         if cand.stage != "code_gen":
             continue
@@ -214,6 +226,7 @@ def run_selection_matrix(
             *self_by_key.get((cand.model_id, cand.task_instance_id), []),
         ]
         task_image = resolve_selection_image(task.benchmark, containers_lock, image_ref)
+        cand_batch: list[tuple[int, CandidateRecord, SelectionTestRecord, SandboxRequest, str]] = []
         for test in applicable_tests:
             req = build_selection_sandbox_request(
                 cand,
@@ -226,22 +239,57 @@ def run_selection_matrix(
             pair_key = (cand.candidate_id, test.test_id)
             prev = valid_by_key.get(pair_key)
             if prev is not None and prev.execution_fingerprint == fp:
-                records.append(prev)
-                continue
-            res = runner.execute(req)
-            rec = ExecutionMatrixRecord(
-                task_instance_id=cand.task_instance_id,
-                model_id=cand.model_id,
-                candidate_id=cand.candidate_id,
-                sample_idx=cand.sample_idx,
-                test_id=test.test_id,
-                test_source=test.source,
-                result=res,
-                execution_fingerprint=fp,
-            )
-            records.append(rec)
-            if res.status != "infra_error":
-                valid_by_key[pair_key] = rec
+                records_by_idx[job_idx] = prev
+            else:
+                cand_batch.append((job_idx, cand, test, req, fp))
+            job_idx += 1
+        if cand_batch:
+            pending_batches.append(cand_batch)
 
+    def _run_batch(
+        batch: list[tuple[int, CandidateRecord, SelectionTestRecord, SandboxRequest, str]],
+    ) -> list[tuple[int, ExecutionMatrixRecord]]:
+        reqs = [item[3] for item in batch]
+        results = (
+            runner.execute_batch(reqs, stop_on_fail=False)
+            if hasattr(runner, "execute_batch")
+            else [runner.execute(r) for r in reqs]
+        )
+        out: list[tuple[int, ExecutionMatrixRecord]] = []
+        for (idx, cand, test, _, fp), res in zip(batch, results, strict=True):
+            out.append(
+                (
+                    idx,
+                    ExecutionMatrixRecord(
+                        task_instance_id=cand.task_instance_id,
+                        model_id=cand.model_id,
+                        candidate_id=cand.candidate_id,
+                        sample_idx=cand.sample_idx,
+                        test_id=test.test_id,
+                        test_source=test.source,
+                        result=res,
+                        execution_fingerprint=fp,
+                    ),
+                )
+            )
+        return out
+
+    if eff_workers <= 1:
+        for batch in pending_batches:
+            for idx, rec in _run_batch(batch):
+                records_by_idx[idx] = rec
+    else:
+        completed = 0
+        with ThreadPoolExecutor(max_workers=eff_workers) as pool:
+            futs = [pool.submit(_run_batch, batch) for batch in pending_batches]
+            for fut in as_completed(futs):
+                for idx, rec in fut.result():
+                    records_by_idx[idx] = rec
+                completed += 1
+                if completed % 100 == 0:
+                    partial = [records_by_idx[k] for k in sorted(records_by_idx.keys())]
+                    write_jsonl_atomic(matrix_path, partial)
+
+    records = [records_by_idx[k] for k in sorted(records_by_idx.keys())]
     write_jsonl_atomic(matrix_path, records)
     return records

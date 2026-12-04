@@ -4,8 +4,9 @@ ADR-0002 INVARIANT: Runs strictly AFTER candidate generation, selection decision
 and repair trajectories are frozen on disk.
 """
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from nlp_eval.config import ExperimentConfig
 from nlp_eval.datasets.heldout import HeldOutTaskRecord
@@ -252,15 +253,31 @@ def _execute_heldout_requests(
         res = runner.execute(tagged_reqs[0][1])
         return None, None, res.status == "pass", res
 
-    last_res = SandboxResult(
-        status="pass",
-        exception_type=None,
-        stderr_tail="",
-        normalized_output="",
-        duration_ms=0,
-        container_exit_code=0,
-    )
-    for _, req in tagged_reqs:
+    if not tagged_reqs:
+        return (
+            None,
+            None,
+            True,
+            SandboxResult(
+                status="pass",
+                exception_type=None,
+                stderr_tail="",
+                normalized_output="",
+                duration_ms=0,
+                container_exit_code=0,
+            ),
+        )
+    reqs = [req for _, req in tagged_reqs]
+    if hasattr(runner, "execute_batch"):
+        batch_res = runner.execute_batch(reqs, stop_on_fail=True)
+        for res in batch_res:
+            if res.status != "pass":
+                return None, None, False, res
+        return None, None, True, batch_res[-1]
+    last_res = runner.execute(reqs[0])
+    if last_res.status != "pass":
+        return None, None, False, last_res
+    for req in reqs[1:]:
         last_res = runner.execute(req)
         if last_res.status != "pass":
             return None, None, False, last_res
@@ -272,6 +289,7 @@ def run_heldout_evaluation(
     *,
     sandbox_runner: DockerSandboxRunner | None = None,
     image_ref: str | None = None,
+    max_workers: int | None = None,
 ) -> list[HeldOutResultRecord]:
     """Evaluate all Candidates and Repair Trajectory checkpoints against Final Evaluation Tests."""
     run_dir = Path(config.runs_dir) / config.experiment_id
@@ -290,6 +308,11 @@ def run_heldout_evaluation(
         else read_json(run_dir / "containers.lock.json", ContainersLock)
     )
     runner = sandbox_runner or DockerSandboxRunner()
+    eff_workers = (
+        max_workers
+        if max_workers is not None
+        else (1 if sandbox_runner is not None else 6)
+    )
 
     out_path = run_dir / "heldout_results.jsonl"
     existing = read_jsonl(out_path, HeldOutResultRecord) if out_path.exists() else []
@@ -299,7 +322,21 @@ def run_heldout_evaluation(
         for r in existing
         if r.result.status != "infra_error" and r.execution_fingerprint is not None
     }
-    results: list[HeldOutResultRecord] = []
+    results_by_idx: dict[int, HeldOutResultRecord] = {}
+    pending_jobs: list[
+        tuple[
+            int,
+            Literal["candidate", "repair_checkpoint"],
+            str,
+            HeldOutTaskRecord,
+            str,
+            int | None,
+            str,
+            list[tuple[str, SandboxRequest]],
+            str,
+        ]
+    ] = []
+    job_idx = 0
 
     for cand in candidates:
         held_task = held_tasks.get(cand.task_instance_id)
@@ -312,28 +349,22 @@ def run_heldout_evaluation(
         fp = _composite_fingerprint(tagged_reqs)
         prev = valid_by_key.get(("candidate", cand.candidate_id))
         if prev is not None and prev.execution_fingerprint == fp:
-            results.append(prev)
-            continue
-
-        base_ok, plus_ok, passed, res = _execute_heldout_requests(tagged_reqs, held_task, runner)
-        rec = HeldOutResultRecord(
-            target_kind="candidate",
-            target_id=cand.candidate_id,
-            task_instance_id=cand.task_instance_id,
-            task_id=cand.task_id,
-            benchmark=cand.benchmark,
-            model_id=cand.model_id,
-            repair_turn=None,
-            base_passed=base_ok,
-            plus_passed=plus_ok,
-            passed=passed,
-            result=res,
-            image_digest=img,
-            execution_fingerprint=fp,
-        )
-        results.append(rec)
-        if res.status != "infra_error":
-            valid_by_key[("candidate", cand.candidate_id)] = rec
+            results_by_idx[job_idx] = prev
+        else:
+            pending_jobs.append(
+                (
+                    job_idx,
+                    "candidate",
+                    cand.candidate_id,
+                    held_task,
+                    cand.model_id,
+                    None,
+                    img,
+                    tagged_reqs,
+                    fp,
+                )
+            )
+        job_idx += 1
 
     for traj in trajectories:
         held_task = held_tasks.get(traj.task_instance_id)
@@ -348,30 +379,71 @@ def run_heldout_evaluation(
             fp = _composite_fingerprint(tagged_reqs)
             prev = valid_by_key.get(("repair_checkpoint", cp_target_id))
             if prev is not None and prev.execution_fingerprint == fp:
-                results.append(prev)
-                continue
+                results_by_idx[job_idx] = prev
+            else:
+                pending_jobs.append(
+                    (
+                        job_idx,
+                        "repair_checkpoint",
+                        cp_target_id,
+                        held_task,
+                        traj.model_id,
+                        cp.turn,
+                        img,
+                        tagged_reqs,
+                        fp,
+                    )
+                )
+            job_idx += 1
 
-            base_ok, plus_ok, passed, res = _execute_heldout_requests(
-                tagged_reqs, held_task, runner
-            )
-            rec = HeldOutResultRecord(
-                target_kind="repair_checkpoint",
-                target_id=cp_target_id,
-                task_instance_id=traj.task_instance_id,
-                task_id=traj.task_id,
-                benchmark=held_task.benchmark,
-                model_id=traj.model_id,
-                repair_turn=cp.turn,
-                base_passed=base_ok,
-                plus_passed=plus_ok,
-                passed=passed,
-                result=res,
-                image_digest=img,
-                execution_fingerprint=fp,
-            )
-            results.append(rec)
-            if res.status != "infra_error":
-                valid_by_key[("repair_checkpoint", cp_target_id)] = rec
+    def _run_eval_job(
+        item: tuple[
+            int,
+            Literal["candidate", "repair_checkpoint"],
+            str,
+            HeldOutTaskRecord,
+            str,
+            int | None,
+            str,
+            list[tuple[str, SandboxRequest]],
+            str,
+        ],
+    ) -> tuple[int, HeldOutResultRecord]:
+        idx, kind, target_id, held_task, model_id, turn, img, tagged_reqs, fp = item
+        base_ok, plus_ok, passed, res = _execute_heldout_requests(tagged_reqs, held_task, runner)
+        rec = HeldOutResultRecord(
+            target_kind=kind,
+            target_id=target_id,
+            task_instance_id=held_task.task_instance_id,
+            task_id=held_task.task_id,
+            benchmark=held_task.benchmark,
+            model_id=model_id,
+            repair_turn=turn,
+            base_passed=base_ok,
+            plus_passed=plus_ok,
+            passed=passed,
+            result=res,
+            image_digest=img,
+            execution_fingerprint=fp,
+        )
+        return idx, rec
 
+    if eff_workers <= 1:
+        for item in pending_jobs:
+            idx, rec = _run_eval_job(item)
+            results_by_idx[idx] = rec
+    else:
+        completed = 0
+        with ThreadPoolExecutor(max_workers=eff_workers) as pool:
+            futs = [pool.submit(_run_eval_job, item) for item in pending_jobs]
+            for fut in as_completed(futs):
+                idx, rec = fut.result()
+                results_by_idx[idx] = rec
+                completed += 1
+                if completed % 100 == 0:
+                    partial = [results_by_idx[k] for k in sorted(results_by_idx.keys())]
+                    write_jsonl_atomic(out_path, partial)
+
+    results = [results_by_idx[k] for k in sorted(results_by_idx.keys())]
     write_jsonl_atomic(out_path, results)
     return results

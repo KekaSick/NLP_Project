@@ -29,163 +29,165 @@ def emit(obj):
     sys.stdout.flush()
 
 
-job = {}
-try:
-    job = json.loads(sys.stdin.read())
-    mode = job["mode"]
-    code = job["code"]
-    test_code = job.get("test_code") or ""
-    stdin_data = job.get("stdin_data")
-    expected_stdout = job.get("expected_stdout")
-    timeout = float(job.get("timeout_seconds", 10.0))
+def run_one_job(item):
+    mode = item["mode"]
+    code = item["code"]
+    test_code = item.get("test_code") or ""
+    stdin_data = item.get("stdin_data")
+    expected_stdout = item.get("expected_stdout")
+    timeout = float(item.get("timeout_seconds", 10.0))
     tmp_base = "/tmp" if os.path.isdir("/tmp") else None
 
-    with tempfile.TemporaryDirectory(dir=tmp_base) as workdir:
-        if mode == "python_test":
-            script_path = os.path.join(workdir, "run_case.py")
-            driver = "\\n".join(
-                [
-                    "import json, sys, traceback",
-                    "ns = {}",
-                    "try:",
-                    f"    exec(compile({code!r}, 'candidate.py', 'exec'), ns)",
-                    f"    exec(compile({test_code!r}, 'test_case.py', 'exec'), ns)",
-                    "    out = ns.get('__nlp_eval_output__', None)",
-                    "    payload = {'ok': True, 'out': None if out is None else repr(out)}",
-                    "    msg = json.dumps(payload, ensure_ascii=False)",
-                    f"    print({INNER_S!r} + msg + {INNER_E!r})",
-                    "except BaseException as exc:",
-                    "    tb = traceback.format_exc()",
-                    "    out = ns.get('__nlp_eval_output__', None)",
-                    "    out_repr = None if out is None else repr(out)",
-                    "    payload = {",
-                    "        'ok': False,",
-                    "        'exc': type(exc).__name__,",
-                    "        'tb': tb[-2000:],",
-                    "        'out': out_repr,",
-                    "    }",
-                    "    msg = json.dumps(payload, ensure_ascii=False)",
-                    f"    print({INNER_S!r} + msg + {INNER_E!r})",
-                    "    sys.exit(1)",
-                ]
-            )
-            with open(script_path, "w", encoding="utf-8") as f:
-                f.write(driver)
-            t0 = time.perf_counter()
-            proc = subprocess.run(
-                [sys.executable, script_path],
-                cwd=workdir,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-            )
-            dur = int((time.perf_counter() - t0) * 1000)
-            combined = proc.stdout or ""
-            if INNER_S in combined and INNER_E in combined:
-                inner_raw = combined.split(INNER_S, 1)[1].split(INNER_E, 1)[0]
-                inner = json.loads(inner_raw)
-                if inner.get("ok"):
-                    emit(
-                        {
+    try:
+        with tempfile.TemporaryDirectory(dir=tmp_base) as workdir:
+            if mode == "python_test":
+                script_path = os.path.join(workdir, "run_case.py")
+                driver = "\\n".join(
+                    [
+                        "import json, sys, traceback",
+                        "ns = {}",
+                        "try:",
+                        f"    exec(compile({code!r}, 'candidate.py', 'exec'), ns)",
+                        f"    exec(compile({test_code!r}, 'test_case.py', 'exec'), ns)",
+                        "    out = ns.get('__nlp_eval_output__', None)",
+                        "    payload = {'ok': True, 'out': None if out is None else repr(out)}",
+                        "    msg = json.dumps(payload, ensure_ascii=False)",
+                        f"    print({INNER_S!r} + msg + {INNER_E!r})",
+                        "except BaseException as exc:",
+                        "    tb = traceback.format_exc()",
+                        "    out = ns.get('__nlp_eval_output__', None)",
+                        "    out_repr = None if out is None else repr(out)",
+                        "    payload = {",
+                        "        'ok': False,",
+                        "        'exc': type(exc).__name__,",
+                        "        'tb': tb[-2000:],",
+                        "        'out': out_repr,",
+                        "    }",
+                        "    msg = json.dumps(payload, ensure_ascii=False)",
+                        f"    print({INNER_S!r} + msg + {INNER_E!r})",
+                        "    sys.exit(1)",
+                    ]
+                )
+                with open(script_path, "w", encoding="utf-8") as f:
+                    f.write(driver)
+                t0 = time.perf_counter()
+                proc = subprocess.run(
+                    [sys.executable, script_path],
+                    cwd=workdir,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                )
+                dur = int((time.perf_counter() - t0) * 1000)
+                combined = proc.stdout or ""
+                if INNER_S in combined and INNER_E in combined:
+                    inner_raw = combined.split(INNER_S, 1)[1].split(INNER_E, 1)[0]
+                    inner = json.loads(inner_raw)
+                    if inner.get("ok"):
+                        return {
                             "status": "pass",
                             "exception_type": None,
                             "stderr_tail": (proc.stderr or "")[-2000:],
                             "normalized_output": inner.get("out"),
                             "duration_ms": dur,
                         }
-                    )
-                else:
-                    emit(
-                        {
-                            "status": "fail",
-                            "exception_type": inner.get("exc"),
-                            "stderr_tail": (inner.get("tb") or proc.stderr or "")[-2000:],
-                            "normalized_output": inner.get("out"),
-                            "duration_ms": dur,
-                        }
-                    )
-            else:
-                emit(
-                    {
+                    return {
                         "status": "fail",
-                        "exception_type": "ProcessExitError",
-                        "stderr_tail": (proc.stderr or combined)[-2000:],
-                        "normalized_output": None,
+                        "exception_type": inner.get("exc"),
+                        "stderr_tail": (inner.get("tb") or proc.stderr or "")[-2000:],
+                        "normalized_output": inner.get("out"),
                         "duration_ms": dur,
                     }
+                return {
+                    "status": "fail",
+                    "exception_type": "ProcessExitError",
+                    "stderr_tail": (proc.stderr or combined)[-2000:],
+                    "normalized_output": None,
+                    "duration_ms": dur,
+                }
+            if mode == "stdin_stdout":
+                script_path = os.path.join(workdir, "solution.py")
+                with open(script_path, "w", encoding="utf-8") as f:
+                    f.write(code)
+                t0 = time.perf_counter()
+                proc = subprocess.run(
+                    [sys.executable, script_path],
+                    input=stdin_data or "",
+                    cwd=workdir,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
                 )
-        elif mode == "stdin_stdout":
-            script_path = os.path.join(workdir, "solution.py")
-            with open(script_path, "w", encoding="utf-8") as f:
-                f.write(code)
-            t0 = time.perf_counter()
-            proc = subprocess.run(
-                [sys.executable, script_path],
-                input=stdin_data or "",
-                cwd=workdir,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-            )
-            dur = int((time.perf_counter() - t0) * 1000)
-            norm_out = (proc.stdout or "").strip()
-            if proc.returncode != 0:
-                err_tail = (proc.stderr or "")[-2000:]
-                exc_name = "RuntimeError"
-                for line in reversed(err_tail.splitlines()):
-                    if ":" in line and line.split(":", 1)[0].strip().isidentifier():
-                        exc_name = line.split(":", 1)[0].strip()
-                        break
-                emit(
-                    {
+                dur = int((time.perf_counter() - t0) * 1000)
+                norm_out = (proc.stdout or "").strip()
+                if proc.returncode != 0:
+                    err_tail = (proc.stderr or "")[-2000:]
+                    exc_name = "RuntimeError"
+                    for line in reversed(err_tail.splitlines()):
+                        if ":" in line and line.split(":", 1)[0].strip().isidentifier():
+                            exc_name = line.split(":", 1)[0].strip()
+                            break
+                    return {
                         "status": "fail",
                         "exception_type": exc_name,
                         "stderr_tail": err_tail,
                         "normalized_output": norm_out,
                         "duration_ms": dur,
                     }
-                )
-            elif expected_stdout is not None and norm_out != expected_stdout.strip():
-                diff_msg = f"Expected {expected_stdout.strip()!r}, got {norm_out!r}"[-2000:]
-                emit(
-                    {
+                if expected_stdout is not None and norm_out != expected_stdout.strip():
+                    diff_msg = f"Expected {expected_stdout.strip()!r}, got {norm_out!r}"[-2000:]
+                    return {
                         "status": "fail",
                         "exception_type": "WrongAnswer",
                         "stderr_tail": diff_msg,
                         "normalized_output": norm_out,
                         "duration_ms": dur,
                     }
-                )
-            else:
-                emit(
-                    {
-                        "status": "pass",
-                        "exception_type": None,
-                        "stderr_tail": (proc.stderr or "")[-2000:],
-                        "normalized_output": norm_out,
-                        "duration_ms": dur,
-                    }
-                )
-        else:
-            emit(
-                {
-                    "status": "infra_error",
-                    "exception_type": "InvalidSandboxMode",
-                    "stderr_tail": f"Unknown mode: {mode}",
-                    "normalized_output": None,
-                    "duration_ms": 0,
+                return {
+                    "status": "pass",
+                    "exception_type": None,
+                    "stderr_tail": (proc.stderr or "")[-2000:],
+                    "normalized_output": norm_out,
+                    "duration_ms": dur,
                 }
-            )
-except subprocess.TimeoutExpired:
-    emit(
-        {
+            return {
+                "status": "infra_error",
+                "exception_type": "InvalidSandboxMode",
+                "stderr_tail": f"Unknown mode: {mode}",
+                "normalized_output": None,
+                "duration_ms": 0,
+            }
+    except subprocess.TimeoutExpired:
+        return {
             "status": "timeout",
             "exception_type": "TimeoutError",
             "stderr_tail": "Execution timed out",
             "normalized_output": None,
-            "duration_ms": int(float(job.get("timeout_seconds", 10.0)) * 1000),
+            "duration_ms": int(timeout * 1000),
         }
-    )
+    except BaseException as exc:
+        return {
+            "status": "infra_error",
+            "exception_type": type(exc).__name__,
+            "stderr_tail": traceback.format_exc()[-2000:],
+            "normalized_output": None,
+            "duration_ms": 0,
+        }
+
+
+try:
+    job = json.loads(sys.stdin.read())
+    if "batch" in job:
+        stop_on_fail = bool(job.get("stop_on_fail", False))
+        out_list = []
+        for item in job["batch"]:
+            res = run_one_job(item)
+            out_list.append(res)
+            if stop_on_fail and res.get("status") != "pass":
+                break
+        emit({"results": out_list})
+    else:
+        emit(run_one_job(job))
 except BaseException as exc:
     emit(
         {
@@ -369,6 +371,105 @@ class DockerSandboxRunner:
             exit_code=int(proc.returncode),
             elapsed_ms=elapsed_ms,
         )
+
+    def execute_batch(
+        self,
+        requests: list[SandboxRequest],
+        *,
+        stop_on_fail: bool = False,
+    ) -> list[SandboxResult]:
+        """Run multiple test cases for one candidate inside a single ephemeral container.
+
+        Each test still runs in its own isolated child Python process and fresh /tmp
+        subdir with its own timeout. Falls back to single-test `execute` on any
+        container-level crash/timeout so one bad test never poisons sibling tests.
+        """
+        if not requests:
+            return []
+        if len(requests) == 1 or type(self).execute is not DockerSandboxRunner.execute:
+            out: list[SandboxResult] = []
+            for r in requests:
+                res = self.execute(r)
+                out.append(res)
+                if stop_on_fail and res.status != "pass":
+                    break
+            return out
+
+        first = requests[0]
+        container_name = f"nlp-eval-b-{uuid4().hex[:12]}"
+        cmd = build_docker_command(first, container_name)
+        payload = json.dumps(
+            {
+                "stop_on_fail": stop_on_fail,
+                "batch": [
+                    {
+                        "mode": r.mode,
+                        "code": r.code,
+                        "test_code": r.test_code,
+                        "stdin_data": r.stdin_data,
+                        "expected_stdout": r.expected_stdout,
+                        "timeout_seconds": r.timeout_seconds,
+                    }
+                    for r in requests
+                ],
+            },
+            ensure_ascii=False,
+        )
+        host_timeout = min(sum(r.timeout_seconds for r in requests) + 15.0, 240.0)
+        try:
+            proc = self._run(
+                cmd,
+                input=payload,
+                capture_output=True,
+                text=True,
+                timeout=host_timeout,
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            self._force_remove_container(container_name)
+            return self._fallback_single_batch(requests, stop_on_fail=stop_on_fail)
+
+        stdout = proc.stdout or ""
+        if RESULT_START_MARKER not in stdout or RESULT_END_MARKER not in stdout:
+            return self._fallback_single_batch(requests, stop_on_fail=stop_on_fail)
+
+        try:
+            raw_json = stdout.split(RESULT_START_MARKER, 1)[1].split(RESULT_END_MARKER, 1)[0]
+            data = json.loads(raw_json)
+            raw_items = data.get("results")
+            if not isinstance(raw_items, list):
+                return self._fallback_single_batch(requests, stop_on_fail=stop_on_fail)
+            if not stop_on_fail and len(raw_items) != len(requests):
+                return self._fallback_single_batch(requests, stop_on_fail=stop_on_fail)
+            parsed: list[SandboxResult] = []
+            for item in raw_items:
+                st = item.get("status", "infra_error")
+                parsed.append(
+                    SandboxResult(
+                        status=st,
+                        exception_type=item.get("exception_type"),
+                        stderr_tail=str(item.get("stderr_tail") or "")[-2000:],
+                        normalized_output=item.get("normalized_output"),
+                        duration_ms=max(0, int(item.get("duration_ms", 0))),
+                        container_exit_code=0 if st == "pass" else 1,
+                    )
+                )
+            return parsed
+        except Exception:
+            return self._fallback_single_batch(requests, stop_on_fail=stop_on_fail)
+
+    def _fallback_single_batch(
+        self,
+        requests: list[SandboxRequest],
+        *,
+        stop_on_fail: bool = False,
+    ) -> list[SandboxResult]:
+        out: list[SandboxResult] = []
+        for r in requests:
+            res = self.execute(r)
+            out.append(res)
+            if stop_on_fail and res.status != "pass":
+                break
+        return out
 
     def _force_remove_container(self, container_name: str) -> None:
         try:

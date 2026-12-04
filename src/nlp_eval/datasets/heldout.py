@@ -31,6 +31,7 @@ class HeldOutTaskRecord(StrictModel):
     humaneval_base_input: list[Any] | None = None
     humaneval_plus_input: list[Any] | None = None
     humaneval_canonical_solution: str | None = None
+    humaneval_atol: float = 0.0
     bigcodebench_unittest: str | None = None
     livecodebench_private_tests: list[dict[str, Any]] | None = None
 
@@ -79,6 +80,7 @@ class HeldOutDatasetLoader:
                     humaneval_base_input=list(row.get("base_input", [])),
                     humaneval_plus_input=list(row.get("plus_input", [])),
                     humaneval_canonical_solution=row.get("canonical_solution"),
+                    humaneval_atol=float(row.get("atol", 0.0) or 0.0),
                 )
             )
         return records

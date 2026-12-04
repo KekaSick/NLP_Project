@@ -142,6 +142,26 @@ def build_selection_sandbox_request(
     )
 
 
+def resolve_selection_image(
+    benchmark: str,
+    containers_lock: ContainersLock | None,
+    override_image: str | None,
+) -> str:
+    """Resolve the pinned container image for a benchmark's selection execution."""
+    if override_image is not None:
+        return override_image
+    assert containers_lock is not None
+    if benchmark == "bigcodebench_hard" and "bigcodebench" in containers_lock.images:
+        return containers_lock.images["bigcodebench"]
+    if benchmark == "humaneval_plus" and "evalplus" in containers_lock.images:
+        return containers_lock.images["evalplus"]
+    return (
+        containers_lock.images.get("selection")
+        or containers_lock.images.get("default")
+        or next(iter(containers_lock.images.values()))
+    )
+
+
 def run_selection_matrix(
     config: ExperimentConfig,
     *,
@@ -160,13 +180,11 @@ def run_selection_matrix(
         read_jsonl(self_tests_path, SelectionTestRecord) if self_tests_path.exists() else []
     )
 
-    if image_ref is None:
-        containers_lock = read_json(run_dir / "containers.lock.json", ContainersLock)
-        resolved_image = containers_lock.images.get("selection") or next(
-            iter(containers_lock.images.values())
-        )
-    else:
-        resolved_image = image_ref
+    containers_lock = (
+        None
+        if image_ref is not None
+        else read_json(run_dir / "containers.lock.json", ContainersLock)
+    )
 
     runner = sandbox_runner or DockerSandboxRunner()
     matrix_path = run_dir / "execution_matrix.jsonl"
@@ -195,12 +213,13 @@ def run_selection_matrix(
             *[t for t in task.native_visible_tests if t.ast_valid],
             *self_by_key.get((cand.model_id, cand.task_instance_id), []),
         ]
+        task_image = resolve_selection_image(task.benchmark, containers_lock, image_ref)
         for test in applicable_tests:
             req = build_selection_sandbox_request(
                 cand,
                 test,
                 task,
-                image_ref=resolved_image,
+                image_ref=task_image,
                 config=config,
             )
             fp = compute_execution_fingerprint(req)

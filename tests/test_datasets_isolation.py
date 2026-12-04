@@ -275,3 +275,142 @@ models:
     )
     assert res_fail.exit_code != 0
     assert "exceed max_input_tokens_code_gen" in res_fail.output
+
+
+def test_prepare_datasets_live_downloads_caches_and_stops_at_newest_shards(
+    tmp_path: Path,
+) -> None:
+    import gzip
+    import io
+
+    import httpx
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from nlp_eval.config import BenchmarksConfig, ExperimentConfig, GatewayConfig, ModelSpec
+    from nlp_eval.datasets.prepare import prepare_datasets_live
+
+    he_payload = gzip.compress(
+        (
+            json.dumps(
+                {
+                    "task_id": "HumanEval/0",
+                    "entry_point": "inc",
+                    "prompt": 'def inc(x):\n    """\n    >>> inc(1)\n    2\n    """\n',
+                    "base_input": [[1]],
+                    "plus_input": [[2]],
+                    "canonical_solution": "    return x + 1\n",
+                    "atol": 1e-4,
+                }
+            )
+            + "\n"
+        ).encode("utf-8")
+    )
+    bcb_buf = io.BytesIO()
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {
+                    "task_id": "BigCodeBench/1",
+                    "entry_point": "task_func",
+                    "libs": "['os']",
+                    "instruct_prompt": "Return x.",
+                    "complete_prompt": (
+                        'def task_func(x):\n    """\n    >>> task_func(1)\n    1\n    """\n'
+                    ),
+                    "code_prompt": "def task_func(x):\n",
+                    "test": (
+                        "import unittest\nclass T(unittest.TestCase):\n"
+                        "    def test_1(self):\n        self.assertEqual(task_func(1), 1)\n"
+                    ),
+                }
+            ]
+        ),
+        bcb_buf,
+    )
+    bcb_payload = bcb_buf.getvalue()
+
+    # test6.jsonl has 1 medium + 1 hard, test5.jsonl supplies the missing easy;
+    # test4 must never be fetched.
+    lcb_test6 = "\n".join(
+        json.dumps(
+            {
+                "question_id": f"{d}_v6",
+                "contest_date": "2025-04-01",
+                "platform": "atcoder",
+                "difficulty": d,
+                "question_content": f"Solve {d}.",
+                "starter_code": "",
+                "metadata": "{}",
+                "public_test_cases": json.dumps([{"input": "1\n", "output": "1\n"}]),
+                "private_test_cases": _encode_lcb_private([{"input": "2\n", "output": "2\n"}]),
+            }
+        )
+        for d in ("medium", "hard")
+    ).encode("utf-8")
+    lcb_test5 = json.dumps(
+        {
+            "question_id": "easy_v5",
+            "contest_date": "2024-12-01",
+            "platform": "leetcode",
+            "difficulty": "easy",
+            "question_content": "Solve easy.",
+            "starter_code": "",
+            "metadata": "{}",
+            "public_test_cases": json.dumps([{"input": "1\n", "output": "1\n"}]),
+            "private_test_cases": _encode_lcb_private([{"input": "2\n", "output": "2\n"}]),
+        }
+    ).encode("utf-8")
+
+    requested_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        requested_urls.append(url)
+        if url.endswith("HumanEvalPlus.jsonl.gz"):
+            return httpx.Response(200, content=he_payload)
+        if url.endswith(".parquet"):
+            return httpx.Response(200, content=bcb_payload)
+        if url.endswith("/test6.jsonl"):
+            return httpx.Response(200, content=lcb_test6)
+        if url.endswith("/test5.jsonl"):
+            return httpx.Response(200, content=lcb_test5)
+        return httpx.Response(404)
+
+    cfg = ExperimentConfig(
+        experiment_id="live-fetch-test",
+        runs_dir=tmp_path / "runs",
+        benchmarks=BenchmarksConfig(
+            humaneval_plus_count=1,
+            bigcodebench_hard_paired_tasks=1,
+            livecodebench_per_difficulty=1,
+            livecodebench_release="release_v6",
+        ),
+        gateways={
+            "opencode": GatewayConfig(
+                kind="opencode", base_url="http://127.0.0.1:9/v1", api_key_env="K"
+            )
+        },
+        models=[
+            ModelSpec(model_id="m1", role="small_primary", gateway="opencode", model_slug="m1")
+        ],
+    )
+    cache_dir = tmp_path / "data_cache"
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        rep1 = prepare_datasets_live(cfg, cache_dir=cache_dir, http_client=client)
+        assert rep1.total_task_instances == 6
+        assert any(u.endswith("/test6.jsonl") for u in requested_urls)
+        assert any(u.endswith("/test5.jsonl") for u in requested_urls)
+        assert not any(u.endswith("/test4.jsonl") for u in requested_urls)
+
+        held = read_jsonl(rep1.heldout_manifest_path, HeldOutTaskRecord)
+        he_rec = [r for r in held if r.benchmark == "humaneval_plus"][0]
+        assert he_rec.humaneval_atol == 1e-4
+
+        # Second call hits local cache completely (0 additional HTTP requests)
+        requested_urls.clear()
+        rep2 = prepare_datasets_live(cfg, cache_dir=cache_dir, http_client=client)
+        assert requested_urls == []
+        assert rep2.datasets_lock.benchmarks[0].manifest_sha256 == (
+            rep1.datasets_lock.benchmarks[0].manifest_sha256
+        )

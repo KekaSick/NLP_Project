@@ -8,5 +8,6 @@ dist/
 build/
 *.egg-info/
 runs/
+data_cache/
 .env
 .env.local

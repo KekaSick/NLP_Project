@@ -7,6 +7,7 @@ requires-python = ">=3.11,<3.14"
 dependencies = [
     "httpx>=0.28,<1",
     "matplotlib>=3.9,<4",
+    "pyarrow>=26.0.1",
     "pydantic>=2.10,<3",
     "pyyaml>=6.0,<7",
     "typer>=0.15,<1",

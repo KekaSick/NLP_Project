@@ -23,7 +23,7 @@ from nlp_eval.schemas import (
     SandboxResult,
     SelectionTestRecord,
 )
-from nlp_eval.selection.matrix import build_selection_sandbox_request
+from nlp_eval.selection.matrix import build_selection_sandbox_request, resolve_selection_image
 from nlp_eval.storage import read_json, read_jsonl, write_jsonl_atomic
 
 _SYSTEM_REPAIR = (
@@ -137,13 +137,11 @@ async def run_repair(
         read_jsonl(sel_tests_path, SelectionTestRecord) if sel_tests_path.exists() else []
     )
 
-    if image_ref is None:
-        containers_lock = read_json(run_dir / "containers.lock.json", ContainersLock)
-        resolved_image = containers_lock.images.get("selection") or next(
-            iter(containers_lock.images.values())
-        )
-    else:
-        resolved_image = image_ref
+    containers_lock = (
+        None
+        if image_ref is not None
+        else read_json(run_dir / "containers.lock.json", ContainersLock)
+    )
 
     runner = sandbox_runner or DockerSandboxRunner()
     if adapters_by_gateway is not None:
@@ -188,6 +186,7 @@ async def run_repair(
             if greedy is None:
                 continue
 
+            task_image = resolve_selection_image(task.benchmark, containers_lock, image_ref)
             for regime in regimes:
                 tests = (
                     [t for t in task.native_visible_tests if t.ast_valid]
@@ -207,7 +206,7 @@ async def run_repair(
                     tests,
                     task,
                     runner=runner,
-                    image_ref=resolved_image,
+                    image_ref=task_image,
                     config=config,
                 )
                 fb_excerpt_0, fb_tok_0 = (
@@ -264,7 +263,7 @@ async def run_repair(
                             tests,
                             task,
                             runner=runner,
-                            image_ref=resolved_image,
+                            image_ref=task_image,
                             config=config,
                         )
                         fb_ex, fb_tok = (

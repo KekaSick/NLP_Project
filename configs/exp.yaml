@@ -1,0 +1,106 @@
+# Experiment configuration for "What Small Coding Models Can and Cannot Do"
+# Live catalog, OpenRouter endpoints, and HuggingFace revisions verified on 2026-12-04.
+# Budget projection (full 464 Task Instances): ~$10.60 expected / ~$25.10 worst-case (< $40.00 hard cap).
+# Pilot projection (--subset pilot, 15 tasks): ~$0.35 expected / ~$0.85 worst-case.
+
+experiment_id: exp-main-2026
+seed: 2026
+runs_dir: runs
+subset_mode: pilot
+
+budget:
+  hard_cap_usd: 40.0
+  # Raised from 1200 to 1800 after empirical audit of real LiveCodeBench release_v6 prompts
+  # (2 real statements reach ~1275 conservative tokens before system prompt + starter_code).
+  max_input_tokens_code_gen: 1800
+  max_input_tokens_repair: 3000
+  max_repair_feedback_tokens: 400
+  max_output_tokens: 1536
+  max_output_tokens_thinking: 4096
+  max_retries: 2
+
+gateways:
+  opencode:
+    kind: opencode
+    base_url: https://opencode.ai/zen/v1
+    api_key_env: OPENCODE_API_KEY
+    timeout_seconds: 120.0
+  openrouter:
+    kind: openrouter
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    timeout_seconds: 120.0
+
+models:
+  # 1. Small Primary (same-family scaling pair with Qwen3.5-27B, bf16 pinned on DeepInfra)
+  - model_id: qwen3.5-9b
+    role: small_primary
+    gateway: openrouter
+    model_slug: qwen/qwen3.5-9b
+    endpoint_pin: deepinfra/bf16
+    quantization_pin: bf16
+    total_params: 9653104368
+    non_embedding_active_params: 7170000000
+    enable_thinking_ablation: true
+
+  # 2. Small Secondary (4B parameter tier, bf16 pinned on DeepInfra)
+  - model_id: gemma3-4b
+    role: small_secondary
+    gateway: openrouter
+    model_slug: google/gemma-3-4b-it
+    endpoint_pin: deepinfra/bf16
+    quantization_pin: bf16
+    total_params: 4300079472
+    non_embedding_active_params: 3210000000
+    enable_thinking_ablation: false
+
+  # 3. Small Cross-Family (8B dense Llama 3.1, fp8 pinned on DeepInfra)
+  - model_id: llama3.1-8b
+    role: small_secondary
+    gateway: openrouter
+    model_slug: meta-llama/llama-3.1-8b-instruct
+    endpoint_pin: deepinfra/fp8
+    quantization_pin: fp8
+    total_params: 8030261248
+    non_embedding_active_params: 6979588096
+    enable_thinking_ablation: false
+
+  # 4. Large Same-Family Control (N=1 greedy + LCB thinking ablation, fp8 pinned on DeepInfra)
+  - model_id: qwen3.5-27b
+    role: large_same_family
+    gateway: openrouter
+    model_slug: qwen/qwen3.5-27b
+    endpoint_pin: deepinfra/fp8
+    quantization_pin: fp8
+    total_params: 27781427952
+    non_embedding_active_params: 24790000000
+    enable_thinking_ablation: true
+
+  # 5. Frontier Single-Attempt Anchor (N=1 greedy via OpenCode Zen primary)
+  # OpenCode /models omits inline pricing, so explicit fallback rates ($2/$10 per 1M) bound preflight.
+  - model_id: claude-sonnet-5.5
+    role: large_frontier
+    gateway: opencode
+    model_slug: claude-sonnet-5-5
+    fallback_input_usd_per_1m: 2.0
+    fallback_output_usd_per_1m: 10.0
+    enable_thinking_ablation: false
+
+benchmarks:
+  humaneval_plus_count: 164
+  bigcodebench_hard_paired_tasks: 75
+  livecodebench_per_difficulty: 50
+  livecodebench_release: release_v6
+
+docker:
+  memory_limit: 4g
+  cpus: 2.0
+  pids_limit: 256
+  per_test_timeout_seconds: 10.0
+  tmpfs_size: 512m
+  require_pinned_digests: true
+  images:
+    default: python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+    selection: python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+    evalplus: python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+    bigcodebench: bigcodebench/bigcodebench-evaluate@sha256:a3cd34ec3840a49d6b7afb240f4bdd47c350bc5991043fd0a91773830f7cd405

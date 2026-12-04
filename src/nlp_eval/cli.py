@@ -8,7 +8,7 @@ import typer
 
 from nlp_eval.analysis.runner import run_analysis
 from nlp_eval.config import load_experiment_config
-from nlp_eval.datasets.prepare import prepare_datasets_from_fixtures
+from nlp_eval.datasets.prepare import prepare_datasets_from_fixtures, prepare_datasets_live
 from nlp_eval.evaluation.heldout_eval import run_heldout_evaluation
 from nlp_eval.gateways.budget import BudgetExceededError
 from nlp_eval.gateways.preflight import run_preflight
@@ -76,18 +76,21 @@ def prepare_datasets(
             help="Optional local JSONL fixtures directory for offline/dry-run preparation.",
         ),
     ] = None,
+    cache_dir: Annotated[
+        Path,
+        typer.Option(
+            "--cache-dir",
+            help="Local cache directory for pinned live benchmark downloads.",
+        ),
+    ] = Path("data_cache"),
 ) -> None:
     """Download pinned benchmarks, build stratified manifests, and parse visible tests."""
     exp_cfg = load_experiment_config(config)
-    if fixtures_dir is None:
-        typer.echo(
-            "Live HuggingFace/EvalPlus download requires --fixtures-dir or live dataset setup "
-            "(Ticket #11).",
-            err=True,
-        )
-        raise typer.Exit(code=2)
     try:
-        report = prepare_datasets_from_fixtures(exp_cfg, fixtures_dir)
+        if fixtures_dir is not None:
+            report = prepare_datasets_from_fixtures(exp_cfg, fixtures_dir)
+        else:
+            report = prepare_datasets_live(exp_cfg, cache_dir=cache_dir)
     except Exception as exc:
         typer.echo(f"Dataset preparation failed: {exc}", err=True)
         raise typer.Exit(code=1) from exc
@@ -97,7 +100,7 @@ def prepare_datasets(
     )
     for b in report.datasets_lock.benchmarks:
         typer.echo(
-            f"  - {b.benchmark}: {b.task_instance_count} instances, "
+            f"  - {b.benchmark} ({b.revision_or_tag}): {b.task_instance_count} instances, "
             f"visible_coverage={b.visible_tests_coverage:.1%}"
         )
 

@@ -26,16 +26,19 @@ def _humaneval_harness(
     starter_code: str,
     canonical_solution: str,
     inputs: list[Any],
+    *,
+    atol: float = 0.0,
     per_case_timeout: float = 2.0,
 ) -> str:
     """Compare candidate against canonical solution with deep-copied mutable args & tolerance."""
     ref_source = starter_code + "\n" + canonical_solution
+    eff_atol = max(float(atol), 1e-6)
     return (
         "import copy, math, time\n"
         "def _eq_tol(a, b):\n"
         "    if isinstance(a, float) or isinstance(b, float):\n"
         "        if isinstance(a, (int, float)) and isinstance(b, (int, float)):\n"
-        "            return math.isclose(float(a), float(b), rel_tol=1e-6, abs_tol=1e-6)\n"
+        f"            return math.isclose(float(a), float(b), rel_tol=1e-6, abs_tol={eff_atol!r})\n"
         "        return False\n"
         "    if type(a) is type(b) and isinstance(a, (list, tuple)):\n"
         "        return len(a) == len(b) and all(_eq_tol(x, y) for x, y in zip(a, b))\n"
@@ -159,7 +162,11 @@ def _build_eval_requests(
                 "base",
                 make_req(
                     test_code=_humaneval_harness(
-                        entry, held_task.starter_code, canonical, base_inputs
+                        entry,
+                        held_task.starter_code,
+                        canonical,
+                        base_inputs,
+                        atol=held_task.humaneval_atol,
                     )
                 ),
             )
@@ -170,7 +177,11 @@ def _build_eval_requests(
                     "plus",
                     make_req(
                         test_code=_humaneval_harness(
-                            entry, held_task.starter_code, canonical, plus_inputs
+                            entry,
+                            held_task.starter_code,
+                            canonical,
+                            plus_inputs,
+                            atol=held_task.humaneval_atol,
                         )
                     ),
                 )

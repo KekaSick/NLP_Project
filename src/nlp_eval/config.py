@@ -54,6 +54,7 @@ class DockerConfig(StrictModel):
     per_test_timeout_seconds: float = Field(default=10.0, gt=0.0)
     tmpfs_size: str = Field(default="512m", min_length=1)
     require_pinned_digests: bool = True
+    images: dict[str, str] = Field(default_factory=dict)
 
 
 class ExperimentConfig(StrictModel):

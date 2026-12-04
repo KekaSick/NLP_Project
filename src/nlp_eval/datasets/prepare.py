@@ -1,19 +1,29 @@
 """Dataset preparation orchestrator writing isolated selection and held-out manifests."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
+
+import httpx
 
 from nlp_eval.config import ExperimentConfig
 from nlp_eval.datasets.heldout import HeldOutDatasetLoader, HeldOutTaskRecord
+from nlp_eval.datasets.live_fetch import (
+    fetch_bigcodebench_hard_live,
+    fetch_humaneval_plus_live,
+    fetch_livecodebench_live,
+)
 from nlp_eval.datasets.selection import (
     SelectionTaskView,
     SelectionTestAdapter,
     compute_manifest_sha256,
-    estimate_tokens_conservative,
     load_jsonl_dicts,
 )
-from nlp_eval.schemas import DatasetsLock, LockedBenchmarkEntry
+from nlp_eval.gateways.adapter import estimate_rendered_messages_tokens
+from nlp_eval.generation.prompts import build_code_messages
+from nlp_eval.schemas import ContainersLock, DatasetsLock, LockedBenchmarkEntry
 from nlp_eval.storage import write_json_atomic, write_jsonl_atomic
 
 
@@ -32,7 +42,8 @@ def _check_input_token_caps(
 ) -> None:
     violations: list[str] = []
     for view in views:
-        est = estimate_tokens_conservative(view.prompt)
+        rendered_messages = build_code_messages(view)
+        est = estimate_rendered_messages_tokens(rendered_messages)
         if est > max_input_tokens:
             violations.append(f"{view.task_instance_id} (~{est} > {max_input_tokens} tokens)")
     if violations:
@@ -43,19 +54,20 @@ def _check_input_token_caps(
         )
 
 
-def prepare_datasets_from_fixtures(
+def _materialize_datasets(
     config: ExperimentConfig,
-    fixtures_dir: Path,
+    he_raw: Sequence[dict[str, Any]],
+    bcb_raw: Sequence[dict[str, Any]],
+    lcb_raw: Sequence[dict[str, Any]],
     *,
+    he_revision: str,
+    bcb_revision: str,
+    lcb_revision: str,
     enforce_input_cap: bool = True,
 ) -> PreparedDatasetsReport:
-    """Materialize isolated selection and held-out manifests from local JSONL fixtures."""
-    he_raw = load_jsonl_dicts(fixtures_dir / "humaneval_plus.jsonl")
-    bcb_raw = load_jsonl_dicts(fixtures_dir / "bigcodebench_hard.jsonl")
-    lcb_raw = load_jsonl_dicts(fixtures_dir / "livecodebench.jsonl")
-
+    """Stratify, isolate, validate token caps, and atomically lock all 3 benchmarks."""
     sel_adapter = SelectionTestAdapter()
-    he_sel = sel_adapter.build_humaneval_plus(he_raw)
+    he_sel = sel_adapter.build_humaneval_plus(he_raw)[: config.benchmarks.humaneval_plus_count]
     bcb_sel = sel_adapter.build_bigcodebench_hard_paired(
         bcb_raw,
         paired_count=config.benchmarks.bigcodebench_hard_paired_tasks,
@@ -87,7 +99,7 @@ def prepare_datasets_from_fixtures(
             LockedBenchmarkEntry(
                 benchmark="humaneval_plus",
                 source_id="evalplus/humanevalplus",
-                revision_or_tag="fixture",
+                revision_or_tag=he_revision,
                 task_instance_count=len(he_sel),
                 visible_tests_coverage=coverage(he_sel),
                 manifest_sha256=compute_manifest_sha256(he_sel),
@@ -95,7 +107,7 @@ def prepare_datasets_from_fixtures(
             LockedBenchmarkEntry(
                 benchmark="bigcodebench_hard",
                 source_id="bigcode/bigcodebench-hard",
-                revision_or_tag="fixture",
+                revision_or_tag=bcb_revision,
                 task_instance_count=len(bcb_sel),
                 visible_tests_coverage=coverage(bcb_sel),
                 manifest_sha256=compute_manifest_sha256(bcb_sel),
@@ -103,7 +115,7 @@ def prepare_datasets_from_fixtures(
             LockedBenchmarkEntry(
                 benchmark="livecodebench",
                 source_id="livecodebench/code_generation_lite",
-                revision_or_tag=config.benchmarks.livecodebench_release,
+                revision_or_tag=lcb_revision,
                 task_instance_count=len(lcb_sel),
                 visible_tests_coverage=coverage(lcb_sel),
                 manifest_sha256=compute_manifest_sha256(lcb_sel),
@@ -119,6 +131,12 @@ def prepare_datasets_from_fixtures(
     write_jsonl_atomic(sel_path, all_selection)
     write_jsonl_atomic(held_path, all_heldout)
     write_json_atomic(lock_path, lock)
+    if config.docker.images:
+        containers_lock = ContainersLock(
+            locked_at_utc=datetime.now(UTC),
+            images=dict(config.docker.images),
+        )
+        write_json_atomic(run_dir / "containers.lock.json", containers_lock)
 
     return PreparedDatasetsReport(
         datasets_lock=lock,
@@ -126,4 +144,54 @@ def prepare_datasets_from_fixtures(
         selection_manifest_path=sel_path,
         heldout_manifest_path=held_path,
         total_task_instances=len(all_selection),
+    )
+
+
+def prepare_datasets_from_fixtures(
+    config: ExperimentConfig,
+    fixtures_dir: Path,
+    *,
+    enforce_input_cap: bool = True,
+) -> PreparedDatasetsReport:
+    """Materialize isolated selection and held-out manifests from local JSONL fixtures."""
+    he_raw = load_jsonl_dicts(fixtures_dir / "humaneval_plus.jsonl")
+    bcb_raw = load_jsonl_dicts(fixtures_dir / "bigcodebench_hard.jsonl")
+    lcb_raw = load_jsonl_dicts(fixtures_dir / "livecodebench.jsonl")
+    return _materialize_datasets(
+        config,
+        he_raw,
+        bcb_raw,
+        lcb_raw,
+        he_revision="fixture",
+        bcb_revision="fixture",
+        lcb_revision=config.benchmarks.livecodebench_release,
+        enforce_input_cap=enforce_input_cap,
+    )
+
+
+def prepare_datasets_live(
+    config: ExperimentConfig,
+    *,
+    cache_dir: Path = Path("data_cache"),
+    enforce_input_cap: bool = True,
+    http_client: httpx.Client | None = None,
+) -> PreparedDatasetsReport:
+    """Download pinned live benchmarks and materialize isolated manifests."""
+    he_raw, he_rev = fetch_humaneval_plus_live(cache_dir, client=http_client)
+    bcb_raw, bcb_rev = fetch_bigcodebench_hard_live(cache_dir, client=http_client)
+    lcb_raw, lcb_rev = fetch_livecodebench_live(
+        cache_dir,
+        release=config.benchmarks.livecodebench_release,
+        per_difficulty=config.benchmarks.livecodebench_per_difficulty,
+        client=http_client,
+    )
+    return _materialize_datasets(
+        config,
+        he_raw,
+        bcb_raw,
+        lcb_raw,
+        he_revision=he_rev,
+        bcb_revision=bcb_rev,
+        lcb_revision=lcb_rev,
+        enforce_input_cap=enforce_input_cap,
     )

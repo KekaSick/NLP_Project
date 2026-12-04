@@ -3,6 +3,7 @@
 ADR-0002 INVARIANT: Operates strictly on SelectionTaskView; never imports held-out data.
 """
 
+import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -69,6 +70,7 @@ async def run_generate(
     subset: Literal["pilot", "full"] = "full",
     ablation: Literal["main", "thinking"] = "main",
     pool_size: int = 16,
+    max_concurrency: int = 12,
     adapters_by_gateway: dict[str, GatewayAdapter] | None = None,
 ) -> list[CandidateRecord]:
     """Generate Candidate Pools (or LiveCodeBench thinking ablation) into candidates.jsonl."""
@@ -84,6 +86,7 @@ async def run_generate(
     cand_path = run_dir / "candidates.jsonl"
     existing = read_jsonl(cand_path, CandidateRecord)
     by_id: dict[str, CandidateRecord] = {c.candidate_id: c for c in existing}
+    sem = asyncio.Semaphore(max(1, max_concurrency))
 
     for locked_model in models_lock.models:
         spec = specs_by_id[locked_model.model_id]
@@ -94,31 +97,40 @@ async def run_generate(
             if not spec.enable_thinking_ablation:
                 continue
             target_tasks = [t for t in tasks if t.benchmark == "livecodebench"]
-            for task in target_tasks:
-                cid = f"{locked_model.model_id}::{task.task_instance_id}::thinking::0"
+
+            async def _gen_thinking(
+                task: SelectionTaskView,
+                lm: object = locked_model,
+                adp: GatewayAdapter = adapter,
+            ) -> CandidateRecord:
+                from nlp_eval.schemas import LockedModelEntry
+
+                assert isinstance(lm, LockedModelEntry)
+                cid = f"{lm.model_id}::{task.task_instance_id}::thinking::0"
                 messages = build_code_messages(task)
-                resp = await adapter.complete(
-                    GatewayRequest(
-                        model=locked_model,
-                        stage="thinking_ablation",
-                        messages=messages,
-                        temperature=0.6,
-                        top_p=0.95,
-                        max_tokens=config.budget.max_output_tokens_thinking,
-                        max_input_tokens=config.budget.max_input_tokens_code_gen,
-                        reasoning_enabled=True,
-                        sample_idx=0,
-                        cache_stage_tag="thinking_ablation",
+                async with sem:
+                    resp = await adp.complete(
+                        GatewayRequest(
+                            model=lm,
+                            stage="thinking_ablation",
+                            messages=messages,
+                            temperature=0.6,
+                            top_p=0.95,
+                            max_tokens=config.budget.max_output_tokens_thinking,
+                            max_input_tokens=config.budget.max_input_tokens_code_gen,
+                            reasoning_enabled=True,
+                            sample_idx=0,
+                            cache_stage_tag="thinking_ablation",
+                        )
                     )
-                )
                 ext = extract_and_sanitize_python(resp.content)
-                by_id[cid] = CandidateRecord(
+                return CandidateRecord(
                     candidate_id=cid,
                     task_instance_id=task.task_instance_id,
                     task_id=task.task_id,
                     benchmark=task.benchmark,
                     variant=task.variant,
-                    model_id=locked_model.model_id,
+                    model_id=lm.model_id,
                     stage="thinking_ablation",
                     decoding_mode="thinking",
                     sample_idx=0,
@@ -130,88 +142,75 @@ async def run_generate(
                     sanitizer_applied=ext.sanitizer_applied,
                     created_at_utc=datetime.now(UTC),
                 )
+
+            recs = await asyncio.gather(*(_gen_thinking(t) for t in target_tasks))
+            for rec in recs:
+                by_id[rec.candidate_id] = rec
+            write_jsonl_atomic(cand_path, [by_id[k] for k in sorted(by_id.keys())])
             continue
 
-        # Main non-thinking comparison
+        # Main non-thinking comparison: schedule greedy (+ sampled pool for small models)
+        jobs: list[tuple[SelectionTaskView, Literal["greedy", "sampled"], int]] = []
         for task in tasks:
+            jobs.append((task, "greedy", 0))
+            if is_small:
+                for sample_idx in range(pool_size):
+                    jobs.append((task, "sampled", sample_idx))
+
+        async def _gen_main(
+            task: SelectionTaskView,
+            mode: Literal["greedy", "sampled"],
+            sample_idx: int,
+            lm: object = locked_model,
+            adp: GatewayAdapter = adapter,
+        ) -> CandidateRecord:
+            from nlp_eval.schemas import LockedModelEntry
+
+            assert isinstance(lm, LockedModelEntry)
+            cid = f"{lm.model_id}::{task.task_instance_id}::{mode}::{sample_idx}"
             messages = build_code_messages(task)
-            # Greedy N=1 for every model (both small and large baselines)
-            greedy_cid = f"{locked_model.model_id}::{task.task_instance_id}::greedy::0"
-            greedy_resp = await adapter.complete(
-                GatewayRequest(
-                    model=locked_model,
-                    stage="code_gen",
-                    messages=messages,
-                    temperature=0.0,
-                    top_p=1.0,
-                    max_tokens=config.budget.max_output_tokens,
-                    max_input_tokens=config.budget.max_input_tokens_code_gen,
-                    reasoning_enabled=False,
-                    sample_idx=0,
-                    cache_stage_tag="code_gen:greedy",
-                )
-            )
-            g_ext = extract_and_sanitize_python(greedy_resp.content)
-            by_id[greedy_cid] = CandidateRecord(
-                candidate_id=greedy_cid,
-                task_instance_id=task.task_instance_id,
-                task_id=task.task_id,
-                benchmark=task.benchmark,
-                variant=task.variant,
-                model_id=locked_model.model_id,
-                stage="code_gen",
-                decoding_mode="greedy",
-                sample_idx=0,
-                cache_key=greedy_resp.cache_key,
-                raw_response=greedy_resp.content,
-                extracted_code=g_ext.extracted_code,
-                extraction_status=g_ext.extraction_status,
-                sanitized_code=g_ext.sanitized_code,
-                sanitizer_applied=g_ext.sanitizer_applied,
-                created_at_utc=datetime.now(UTC),
-            )
-
-            if not is_small:
-                continue
-
-            # Sampled N=16 Candidate Pool for small models
-            for sample_idx in range(pool_size):
-                sampled_cid = (
-                    f"{locked_model.model_id}::{task.task_instance_id}::sampled::{sample_idx}"
-                )
-                s_resp = await adapter.complete(
+            temp = 0.0 if mode == "greedy" else 0.7
+            top_p = 1.0 if mode == "greedy" else 0.95
+            async with sem:
+                resp = await adp.complete(
                     GatewayRequest(
-                        model=locked_model,
+                        model=lm,
                         stage="code_gen",
                         messages=messages,
-                        temperature=0.7,
-                        top_p=0.95,
+                        temperature=temp,
+                        top_p=top_p,
                         max_tokens=config.budget.max_output_tokens,
                         max_input_tokens=config.budget.max_input_tokens_code_gen,
                         reasoning_enabled=False,
                         sample_idx=sample_idx,
-                        cache_stage_tag="code_gen:sampled",
+                        cache_stage_tag=f"code_gen:{mode}",
                     )
                 )
-                s_ext = extract_and_sanitize_python(s_resp.content)
-                by_id[sampled_cid] = CandidateRecord(
-                    candidate_id=sampled_cid,
-                    task_instance_id=task.task_instance_id,
-                    task_id=task.task_id,
-                    benchmark=task.benchmark,
-                    variant=task.variant,
-                    model_id=locked_model.model_id,
-                    stage="code_gen",
-                    decoding_mode="sampled",
-                    sample_idx=sample_idx,
-                    cache_key=s_resp.cache_key,
-                    raw_response=s_resp.content,
-                    extracted_code=s_ext.extracted_code,
-                    extraction_status=s_ext.extraction_status,
-                    sanitized_code=s_ext.sanitized_code,
-                    sanitizer_applied=s_ext.sanitizer_applied,
-                    created_at_utc=datetime.now(UTC),
-                )
+            ext = extract_and_sanitize_python(resp.content)
+            return CandidateRecord(
+                candidate_id=cid,
+                task_instance_id=task.task_instance_id,
+                task_id=task.task_id,
+                benchmark=task.benchmark,
+                variant=task.variant,
+                model_id=lm.model_id,
+                stage="code_gen",
+                decoding_mode=mode,
+                sample_idx=sample_idx,
+                cache_key=resp.cache_key,
+                raw_response=resp.content,
+                extracted_code=ext.extracted_code,
+                extraction_status=ext.extraction_status,
+                sanitized_code=ext.sanitized_code,
+                sanitizer_applied=ext.sanitizer_applied,
+                created_at_utc=datetime.now(UTC),
+            )
+
+        recs = await asyncio.gather(*(_gen_main(t, m, s) for t, m, s in jobs))
+        for rec in recs:
+            by_id[rec.candidate_id] = rec
+        # Checkpoint after each model so partial runs are durable and resumable
+        write_jsonl_atomic(cand_path, [by_id[k] for k in sorted(by_id.keys())])
 
     ordered = [by_id[k] for k in sorted(by_id.keys())]
     write_jsonl_atomic(cand_path, ordered)
@@ -224,6 +223,7 @@ async def run_generate_tests(
     subset: Literal["pilot", "full"] = "full",
     attempts_per_task: int = 2,
     max_tests_per_task: int = 10,
+    max_concurrency: int = 12,
     adapters_by_gateway: dict[str, GatewayAdapter] | None = None,
 ) -> tuple[list[SelectionTestRecord], int]:
     """Synthesize, AST-validate, and deduplicate Self-Generated Tests for small models."""
@@ -238,43 +238,66 @@ async def run_generate_tests(
 
     all_tests: list[SelectionTestRecord] = []
     total_discarded = 0
+    sem = asyncio.Semaphore(max(1, max_concurrency))
 
     for locked_model in models_lock.models:
         if locked_model.role not in ("small_primary", "small_secondary"):
             continue
         spec = specs_by_id[locked_model.model_id]
         adapter = adapters[spec.gateway]
-        for task in tasks:
+
+        async def _gen_tests_for_task(
+            task: SelectionTaskView,
+            lm: object = locked_model,
+            adp: GatewayAdapter = adapter,
+        ) -> tuple[list[SelectionTestRecord], int]:
+            from nlp_eval.schemas import LockedModelEntry
+
+            assert isinstance(lm, LockedModelEntry)
+
+            async def _one_attempt(attempt_idx: int) -> tuple[str, str]:
+                messages = build_self_test_messages(task, attempt_idx=attempt_idx)
+                async with sem:
+                    resp = await adp.complete(
+                        GatewayRequest(
+                            model=lm,
+                            stage="test_gen",
+                            messages=messages,
+                            temperature=0.4,
+                            top_p=0.95,
+                            max_tokens=config.budget.max_output_tokens,
+                            max_input_tokens=config.budget.max_input_tokens_code_gen,
+                            reasoning_enabled=False,
+                            sample_idx=attempt_idx,
+                            cache_stage_tag="test_gen",
+                        )
+                    )
+                return resp.content, resp.cache_key
+
+            attempt_results = await asyncio.gather(
+                *(_one_attempt(i) for i in range(attempts_per_task))
+            )
             fingerprints: set[str] = set()
             task_records: list[SelectionTestRecord] = []
-            for attempt_idx in range(attempts_per_task):
-                messages = build_self_test_messages(task, attempt_idx=attempt_idx)
-                resp = await adapter.complete(
-                    GatewayRequest(
-                        model=locked_model,
-                        stage="test_gen",
-                        messages=messages,
-                        temperature=0.4,
-                        top_p=0.95,
-                        max_tokens=config.budget.max_output_tokens,
-                        max_input_tokens=config.budget.max_input_tokens_code_gen,
-                        reasoning_enabled=False,
-                        sample_idx=attempt_idx,
-                        cache_stage_tag="test_gen",
-                    )
-                )
+            task_discarded = 0
+            for content, cache_key in attempt_results:
                 recs, discarded = extract_and_validate_self_tests(
-                    resp.content,
+                    content,
                     task=task,
-                    model_id=locked_model.model_id,
-                    cache_key=resp.cache_key,
+                    model_id=lm.model_id,
+                    cache_key=cache_key,
                     existing_fingerprints=fingerprints,
                     start_index=len(task_records),
                     max_total=max_tests_per_task,
                 )
                 task_records.extend(recs)
-                total_discarded += discarded
-            all_tests.extend(task_records)
+                task_discarded += discarded
+            return task_records, task_discarded
+
+        per_task = await asyncio.gather(*(_gen_tests_for_task(t) for t in tasks))
+        for recs, disc in per_task:
+            all_tests.extend(recs)
+            total_discarded += disc
 
     write_jsonl_atomic(run_dir / "selection_tests.jsonl", all_tests)
     return all_tests, total_discarded

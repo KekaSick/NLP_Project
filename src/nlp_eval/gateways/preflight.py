@@ -302,7 +302,15 @@ async def run_preflight(
             raise ValueError(
                 f"Model slug {spec.model_slug!r} not found in gateway {spec.gateway!r} catalog"
             )
-        cat_entry = catalog[spec.model_slug]
+        cat_entry = dict(catalog[spec.model_slug])
+        adapter = adapters[spec.gateway]
+        if gw_cfg.kind == "openrouter" and spec.endpoint_pin:
+            ep_entry = await adapter.fetch_openrouter_endpoint(spec.model_slug, spec.endpoint_pin)
+            if ep_entry is not None:
+                if ep_entry.get("pricing"):
+                    cat_entry["pricing"] = ep_entry["pricing"]
+                if ep_entry.get("supported_parameters") is not None:
+                    cat_entry["supported_parameters"] = ep_entry["supported_parameters"]
         in_rate, out_rate = _parse_catalog_rates(cat_entry, spec)
         proto, api_base, supports_reasoning, off_mode = _detect_protocol_and_reasoning(
             cat_entry, spec, gw_cfg.kind
@@ -333,7 +341,6 @@ async def run_preflight(
             thinking_compliance="unverified_telemetry",
         )
 
-        adapter = adapters[spec.gateway]
         probe_resp = await adapter.complete(
             GatewayRequest(
                 model=provisional,

@@ -512,3 +512,33 @@ class GatewayAdapter:
         finally:
             if own_client:
                 await client.aclose()
+
+    async def fetch_openrouter_endpoint(
+        self, model_slug: str, endpoint_pin: str
+    ) -> dict[str, Any] | None:
+        """Fetch endpoint-specific pricing and supported_parameters for an OpenRouter route."""
+        if self.gateway_config.kind != "openrouter":
+            return None
+        url = f"{self.gateway_config.base_url.rstrip('/')}/models/{model_slug}/endpoints"
+        own_client = self._external_client is None
+        client = (
+            httpx.AsyncClient(timeout=self.gateway_config.timeout_seconds)
+            if own_client
+            else self._external_client
+        )
+        assert client is not None
+        try:
+            resp = await client.get(url, headers=self._headers())
+            if resp.status_code != 200:
+                return None
+            body = resp.json()
+            endpoints = (body.get("data") or {}).get("endpoints") or []
+            for ep in endpoints:
+                if isinstance(ep, dict) and str(ep.get("tag") or "") == endpoint_pin:
+                    return ep
+            return None
+        except Exception:
+            return None
+        finally:
+            if own_client:
+                await client.aclose()

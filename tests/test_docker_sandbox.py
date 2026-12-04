@@ -283,3 +283,14 @@ def test_live_docker_sandbox_scenarios() -> None:
     )
     assert io_ok.status == "pass"
     assert io_ok.normalized_output == "42"
+
+    # Simulated container/harness failure -> infra_error (not fail)
+    infra = runner.execute(
+        SandboxRequest(
+            image_ref="nonexistent-nlp-eval-image-0000:never",
+            code="pass",
+            require_pinned_digest=False,
+        )
+    )
+    assert infra.status == "infra_error"
+    assert infra.container_exit_code == 125

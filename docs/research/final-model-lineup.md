@@ -27,14 +27,14 @@ Every model was released in **2026**. Models are explicitly separated into **Den
 
 | Role | Model Slug | Release | Params (Total / Non-Emb) | Gateway & Pin | Price ($/1M in / out) | Runs |
 | --- | --- | --- | --- | --- | ---: | --- |
-| **Small Dense 1 (9B, primary)** | `qwen/qwen3.5-9b` | Mar 2026 | 9.65B / **~7.17B non-emb** | OpenRouter · `primeintellect/flex` (`bf16`) *(alt: `deepinfra/bf16/flex`)* | **`$0.039 / $0.057`** | `N=1+16` + 2 self-tests + **Repair (2 regimes)** + **LCB Thinking** |
-| **Small Dense 2 (8B, 2nd family)** | `ibm-granite/granite-4.2-8b` | Aug 2026 | 8.79B (text) / **7.97B non-emb** | OpenRouter · `coreweave/bf16` | **`$0.06 / $0.15`** | `N=1+16` + 2 self-tests + **Repair (2 regimes)** |
+| **Small Dense 1 (9B, primary)** | `qwen/qwen3.5-9b` | Mar 2026 | 9.65B / **~7.17B non-emb** | OpenRouter · `deepinfra/bf16/flex` (`bf16`) *(switched from `primeintellect/flex` after pilot 429)* | **`$0.08 / $0.12`** | `N=1+16` + 2 self-tests + **Repair (2 regimes)** + **LCB Thinking** |
+| **Small Dense 2 (8B, 2nd family)** | `ibm-granite/granite-4.2-8b` | Aug 2026 | 8.79B (text) / **7.97B non-emb** | OpenRouter · `coreweave/bf16` | **`$0.06 / $0.15`** | `N=1+16` + 2 self-tests + **Repair (2 regimes)** + **LCB Thinking** |
 
 #### A2. Small-Active MoE Models (~3B Active per Token)
 
 | Role | Model Slug | Release | Params (Total / Active) | Gateway & Pin | Price ($/1M in / out) | Runs |
 | --- | --- | --- | --- | --- | ---: | --- |
-| **Small MoE 1 (3B active)** | `nvidia/nemotron-3.5-lightning` | Aug 2026 | 30B total / **3B active** | OpenRouter · `darkbloom/int4` *(alt: `deepinfra/bf16`)* | **`$0.02 / $0.096`** | `N=1+16` + 2 self-tests + **Repair (2 regimes)** |
+| **Small MoE 1 (3B active)** | `nvidia/nemotron-3.5-lightning` | Aug 2026 | 30B total / **3B active** | OpenRouter · `darkbloom/int4` *(alt: `deepinfra/bf16`)* | **`$0.02 / $0.096`** | `N=1+16` + 2 self-tests + **Repair (2 regimes)** + **LCB Thinking** |
 
 *(Optional / fallback Small-Active MoE alternatives: `upstage/solar-mini-4-5` [Nov 2026, 34B / 3B active, `$0.01/$0.04`, proprietary], `qwen/qwen4-35b-a3b` [Dec 2026, 35B / 3B active, `$0.03/$0.18`], `google/gemma-4-26b-a4b-it` [Apr 2026, 25.2B / 3.8B active, `$0.048/$0.173`].)*
 
@@ -47,8 +47,8 @@ Every model was released in **2026**. Models are explicitly separated into **Den
 | Role | Model Slug | Release | Params (Total / Non-Emb) | Gateway & Pin | Price ($/1M in / out) | Why Included |
 | --- | --- | --- | --- | --- | ---: | --- |
 | **Large Dense 1 (27B, same family as Small Dense 1)** | `qwen/qwen3.5-27b` *(or `qwen/qwen3.8-27b`)* | Feb 2026 *(Aug 2026)* | 27.8B / **~24.79B non-emb** | OpenRouter · `chutes/fp8` | `$0.20 / $1.75` *(`$0.039/$1.25`)* | Same-family 3× dense step above `qwen3.5-9b` + **LCB Thinking** ablation. |
-| **Large Dense 2 (31B)** | `google/gemma-4-31b-it` | Apr 2026 | 31.3B / **~29.9B non-emb** | OpenRouter · `open-inference/bf16` | `$0.10 / $0.34` | Independent 31B dense reference from Google DeepMind (~`$0.14` total). |
-| **Large Dense 3 (65B, ≤ 80B tier)** | `ricursiveai/ripple-65b-preview` | Nov 2026 | **65B** (BF16) | OpenRouter · `together` (`quant=unknown`) | `$0.20 / $0.60` | Covers the ~65B–80B dense tier at low cost (~`$0.26` total). |
+| **Large Dense 2 (31B)** | `google/gemma-4-31b-it` | Apr 2026 | 31.3B / **~29.9B non-emb** | OpenRouter · `deepinfra/fp8/flex` *(switched from `open-inference/bf16` after status=-5)* | `$0.16 / $0.32` | Independent 31B dense reference from Google DeepMind (~`$0.16` total). |
+| **Large Dense 3 (70B, ≤ 80B tier)** | `meta-llama/llama-3.3-70b-instruct` | Dec 2024 | **70.6B** / **69.5B non-emb** | OpenRouter · `deepinfra/turbo` (`fp8`, natively `reas=False`) | `$0.10 / $0.32` | Replaces `ripple-65b-preview` (which burned 60% of pilot tasks on non-disableable reasoning) at lower cost (~`$0.14` total). |
 
 #### B2. Mid-to-Large Sparse MoE Models (12B–55B Active per Token)
 

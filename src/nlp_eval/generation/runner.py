@@ -121,20 +121,57 @@ async def run_generate(
                 cid = f"{lm.model_id}::{task.task_instance_id}::thinking::0"
                 messages = build_code_messages(task)
                 async with sem:
-                    resp = await adp.complete(
-                        GatewayRequest(
-                            model=lm,
-                            stage="thinking_ablation",
-                            messages=messages,
-                            temperature=0.6,
-                            top_p=0.95,
-                            max_tokens=config.budget.max_output_tokens_thinking,
-                            max_input_tokens=config.budget.max_input_tokens_code_gen,
-                            reasoning_enabled=True,
-                            sample_idx=0,
-                            cache_stage_tag="thinking_ablation",
+                    try:
+                        resp = await adp.complete(
+                            GatewayRequest(
+                                model=lm,
+                                stage="thinking_ablation",
+                                messages=messages,
+                                temperature=0.6,
+                                top_p=0.95,
+                                max_tokens=config.budget.max_output_tokens_thinking,
+                                max_input_tokens=config.budget.max_input_tokens_code_gen,
+                                reasoning_enabled=True,
+                                sample_idx=0,
+                                cache_stage_tag="thinking_ablation",
+                            )
                         )
-                    )
+                    except GatewayAPIError as exc:
+                        if not _is_policy_refusal(exc):
+                            raise
+                        ref_key = build_cache_key(
+                            CacheKeyInput(
+                                gateway=lm.gateway,
+                                model_slug=lm.model_slug,
+                                endpoint_pin=lm.endpoint_pin,
+                                quantization_pin=lm.quantization_pin,
+                                stage="thinking_ablation",
+                                messages=messages,
+                                temperature=0.6,
+                                top_p=0.95,
+                                max_tokens=config.budget.max_output_tokens_thinking,
+                                reasoning_config={"enabled": True},
+                                sample_idx=0,
+                            )
+                        )
+                        return CandidateRecord(
+                            candidate_id=cid,
+                            task_instance_id=task.task_instance_id,
+                            task_id=task.task_id,
+                            benchmark=task.benchmark,
+                            variant=task.variant,
+                            model_id=lm.model_id,
+                            stage="thinking_ablation",
+                            decoding_mode="thinking",
+                            sample_idx=0,
+                            cache_key=ref_key,
+                            raw_response=f"[POLICY_REFUSAL] {exc}",
+                            extracted_code="",
+                            extraction_status="empty",
+                            sanitized_code="",
+                            sanitizer_applied=False,
+                            created_at_utc=datetime.now(UTC),
+                        )
                 ext = extract_and_sanitize_python(resp.content)
                 return CandidateRecord(
                     candidate_id=cid,
@@ -306,20 +343,25 @@ async def run_generate_tests(
             async def _one_attempt(attempt_idx: int) -> tuple[str, str]:
                 messages = build_self_test_messages(task, attempt_idx=attempt_idx)
                 async with sem:
-                    resp = await adp.complete(
-                        GatewayRequest(
-                            model=lm,
-                            stage="test_gen",
-                            messages=messages,
-                            temperature=0.4,
-                            top_p=0.95,
-                            max_tokens=config.budget.max_output_tokens,
-                            max_input_tokens=config.budget.max_input_tokens_code_gen,
-                            reasoning_enabled=False,
-                            sample_idx=attempt_idx,
-                            cache_stage_tag="test_gen",
+                    try:
+                        resp = await adp.complete(
+                            GatewayRequest(
+                                model=lm,
+                                stage="test_gen",
+                                messages=messages,
+                                temperature=0.4,
+                                top_p=0.95,
+                                max_tokens=config.budget.max_output_tokens,
+                                max_input_tokens=config.budget.max_input_tokens_code_gen,
+                                reasoning_enabled=False,
+                                sample_idx=attempt_idx,
+                                cache_stage_tag="test_gen",
+                            )
                         )
-                    )
+                    except GatewayAPIError as exc:
+                        if not _is_policy_refusal(exc):
+                            raise
+                        return "", "0" * 64
                 return resp.content, resp.cache_key
 
             attempt_results = await asyncio.gather(

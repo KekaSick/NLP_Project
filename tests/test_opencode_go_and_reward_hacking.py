@@ -362,12 +362,12 @@ def test_checked_in_exp_yaml_loads_11_models_and_stays_under_budget() -> None:
 
     # Verify projected OpenRouter cash budget with live verified rates
     rates = {
-        "qwen3.5-9b": (0.039, 0.057),
+        "qwen3.5-9b": (0.080, 0.120),
         "granite-4.2-8b": (0.060, 0.150),
         "nemotron-3.5-lightning": (0.020, 0.096),
         "qwen3.5-27b": (0.200, 1.750),
-        "gemma-4-31b-it": (0.100, 0.340),
-        "ripple-65b-preview": (0.200, 0.600),
+        "gemma-4-31b-it": (0.160, 0.320),
+        "llama-3.3-70b-instruct": (0.100, 0.320),
         "nemotron-3.5-super-vl": (0.060, 0.350),
         "tencent-hy3": (0.140, 0.580),
         "nemotron-3-ultra-550b-a55b": (0.400, 1.760),
@@ -392,8 +392,15 @@ def test_checked_in_exp_yaml_loads_11_models_and_stays_under_budget() -> None:
         for m in cfg.models
     ]
     _, exp_tot, worst_tot = project_experiment_budget(cfg, locked)
-    assert exp_tot < 7.50
+    assert exp_tot < 8.50
     assert worst_tot < cfg.budget.hard_cap_usd
+    thinking_models = [m.model_id for m in cfg.models if m.enable_thinking_ablation]
+    assert thinking_models == [
+        "qwen3.5-9b",
+        "granite-4.2-8b",
+        "nemotron-3.5-lightning",
+        "qwen3.5-27b",
+    ]
 
 
 def test_repair_evaluates_all_selection_tests_for_km_rate_and_feedback() -> None:

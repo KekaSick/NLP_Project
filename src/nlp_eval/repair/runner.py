@@ -11,12 +11,14 @@ from nlp_eval.config import ExperimentConfig, ModelSpec
 from nlp_eval.datasets.selection import SelectionTaskView, estimate_tokens_conservative
 from nlp_eval.gateways.adapter import (
     GatewayAdapter,
+    GatewayAPIError,
     GatewayRequest,
     estimate_rendered_messages_tokens,
 )
 from nlp_eval.gateways.budget import AtomicBudgetLedger
 from nlp_eval.gateways.cache import ResponseCache
 from nlp_eval.generation.extract import extract_and_sanitize_python
+from nlp_eval.generation.runner import _is_policy_refusal
 from nlp_eval.sandbox.docker_runner import DockerSandboxRunner
 from nlp_eval.schemas import (
     CandidateRecord,
@@ -337,20 +339,25 @@ async def run_repair(
                             max_feedback_tokens=config.budget.max_repair_feedback_tokens,
                             max_input_tokens=config.budget.max_input_tokens_repair,
                         )
-                        resp = await adp.complete(
-                            GatewayRequest(
-                                model=lm,
-                                stage="repair",
-                                messages=messages,
-                                temperature=0.2,
-                                top_p=0.95,
-                                max_tokens=config.budget.max_output_tokens,
-                                max_input_tokens=config.budget.max_input_tokens_repair,
-                                reasoning_enabled=False,
-                                sample_idx=turn,
-                                cache_stage_tag=f"repair:{regime}:turn{turn}",
+                        try:
+                            resp = await adp.complete(
+                                GatewayRequest(
+                                    model=lm,
+                                    stage="repair",
+                                    messages=messages,
+                                    temperature=0.2,
+                                    top_p=0.95,
+                                    max_tokens=config.budget.max_output_tokens,
+                                    max_input_tokens=config.budget.max_input_tokens_repair,
+                                    reasoning_enabled=False,
+                                    sample_idx=turn,
+                                    cache_stage_tag=f"repair:{regime}:turn{turn}",
+                                )
                             )
-                        )
+                        except GatewayAPIError as exc:
+                            if not _is_policy_refusal(exc):
+                                raise
+                            break
                         ext = extract_and_sanitize_python(resp.content)
                         current_code = ext.sanitized_code
                         passed, pass_cnt, tot_cnt, feedback = await _eval_code(current_code)

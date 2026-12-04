@@ -150,13 +150,21 @@ def build_chat_payload(request: GatewayRequest) -> dict[str, Any]:
             provider_cfg["quantizations"] = [q]
         payload["provider"] = provider_cfg
         if request.model.supports_reasoning_param:
-            payload["reasoning"] = {"enabled": bool(request.reasoning_enabled)}
+            if request.reasoning_enabled:
+                think_budget = max(512, int(request.max_tokens) - 1536)
+                payload["reasoning"] = {"enabled": True, "max_tokens": think_budget}
+            else:
+                payload["reasoning"] = {"enabled": False}
     elif request.model.gateway == "opencode":
         if request.model.supports_reasoning_param:
             if request.model.reasoning_off_mode == "effort_none":
                 payload["reasoning_effort"] = "medium" if request.reasoning_enabled else "none"
             elif request.model.reasoning_off_mode != "omit":
-                payload["reasoning"] = {"enabled": bool(request.reasoning_enabled)}
+                if request.reasoning_enabled:
+                    think_budget = max(512, int(request.max_tokens) - 1536)
+                    payload["reasoning"] = {"enabled": True, "max_tokens": think_budget}
+                else:
+                    payload["reasoning"] = {"enabled": False}
     return payload
 
 
@@ -304,6 +312,9 @@ class GatewayAdapter:
             )
 
         cache_stage = request.cache_stage_tag or request.stage
+        reasoning_cfg: dict[str, Any] = {"enabled": bool(request.reasoning_enabled)}
+        if request.reasoning_enabled and request.model.supports_reasoning_param:
+            reasoning_cfg["max_tokens"] = max(512, int(request.max_tokens) - 1536)
         cache_key = build_cache_key(
             CacheKeyInput(
                 gateway=request.model.gateway,
@@ -315,7 +326,7 @@ class GatewayAdapter:
                 temperature=request.temperature,
                 top_p=request.top_p,
                 max_tokens=request.max_tokens,
-                reasoning_config={"enabled": bool(request.reasoning_enabled)},
+                reasoning_config=reasoning_cfg,
                 sample_idx=request.sample_idx,
             )
         )
@@ -471,7 +482,7 @@ class GatewayAdapter:
                     if attempt >= self.max_retries:
                         raise GatewayAPIError(0, f"Transport failure: {exc}") from exc
                     attempt += 1
-                    await self._sleep(0.5 * (2 ** (attempt - 1)))
+                    await self._sleep(1.5 * (2 ** (attempt - 1)))
                     continue
 
                 elapsed_ms = max(0, int((time.perf_counter() - started) * 1000))
@@ -484,7 +495,7 @@ class GatewayAdapter:
 
                 if resp.status_code in RETRYABLE_STATUS_CODES and attempt < self.max_retries:
                     attempt += 1
-                    await self._sleep(0.5 * (2 ** (attempt - 1)))
+                    await self._sleep(1.5 * (2 ** (attempt - 1)))
                     continue
 
                 raise GatewayAPIError(resp.status_code, resp.text[:500])

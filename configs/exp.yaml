@@ -11,14 +11,16 @@ runs_dir: runs
 subset_mode: pilot
 
 budget:
-  hard_cap_usd: 20.0
+  hard_cap_usd: 28.0
   # Raised from 1200 to 1800 after empirical audit of real LiveCodeBench release_v6 prompts.
   max_input_tokens_code_gen: 1800
   max_input_tokens_repair: 3000
   max_repair_feedback_tokens: 400
-  max_output_tokens: 1536
+  # Raised from 1536 to 2048 after pilot showed ~15% truncation on verbose small-model solutions.
+  max_output_tokens: 2048
+  # Thinking mode caps reasoning at 2560 tokens inside 4096 so >=1536 tokens remain for final code.
   max_output_tokens_thinking: 4096
-  max_retries: 2
+  max_retries: 3
 
 gateways:
   openrouter:
@@ -55,7 +57,7 @@ models:
     enable_thinking_ablation: true
     enable_repair_ablation: true
 
-  # A1. Small Dense 2 (8B pure text, second family)
+  # A1. Small Dense 2 (8B pure text, second family + LCB Thinking ablation)
   - model_id: granite-4.2-8b
     role: small_secondary
     architecture_type: dense
@@ -65,10 +67,10 @@ models:
     quantization_pin: bf16
     total_params: 8790000000
     non_embedding_active_params: 7970000000
-    enable_thinking_ablation: false
+    enable_thinking_ablation: true
     enable_repair_ablation: true
 
-  # A2. Small-Active MoE 1 (30B total / 3B active per token)
+  # A2. Small-Active MoE 1 (30B total / 3B active per token + LCB Thinking ablation)
   - model_id: nemotron-3.5-lightning
     role: small_secondary
     architecture_type: moe
@@ -78,7 +80,7 @@ models:
     quantization_pin: int4
     total_params: 30000000000
     non_embedding_active_params: 3000000000
-    enable_thinking_ablation: false
+    enable_thinking_ablation: true
     enable_repair_ablation: true
 
   # =========================================================================
@@ -108,16 +110,17 @@ models:
     total_params: 31270000000
     non_embedding_active_params: 29900000000
 
-  # Large Dense 3 (65B, <= 80B dense tier; OpenRouter Together reports quant='unknown')
-  - model_id: ripple-65b-preview
+  # Large Dense 3 (70B, <= 80B dense tier; replaced ripple-65b-preview after pilot showed
+  # mandatory hidden reasoning on 60% of tasks despite reasoning.enabled=false)
+  - model_id: llama-3.3-70b-instruct
     role: large_same_family
     architecture_type: dense
     gateway: openrouter
-    model_slug: ricursiveai/ripple-65b-preview
-    endpoint_pin: together
-    quantization_pin: unknown
-    total_params: 65000000000
-    non_embedding_active_params: 62000000000
+    model_slug: meta-llama/llama-3.3-70b-instruct
+    endpoint_pin: deepinfra/turbo
+    quantization_pin: fp8
+    total_params: 70600000000
+    non_embedding_active_params: 69500000000
 
   # =========================================================================
   # B2. MID-TO-LARGE SPARSE MoE BASELINES (12B-55B Active, N=1 One-Shot)

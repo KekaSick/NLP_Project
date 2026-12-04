@@ -636,6 +636,59 @@ def run_analysis(
                         }
                     )
 
+    # (d) Thinking vs. Non-Thinking (Greedy N=1 and CodeT N=16) on LiveCodeBench
+    for m_spec in config.models:
+        m_id = m_spec.model_id
+        think_map = single_inst_scores.get((m_id, "thinking"), {})
+        if not think_map:
+            continue
+        m_arch = arch_by_model.get(m_id, "dense")
+        greedy_map = single_inst_scores.get((m_id, "greedy"), {})
+        diffs_tg: dict[str, list[float]] = defaultdict(list)
+        for iid, t_score in think_map.items():
+            if iid in greedy_map and iid in tasks_by_id:
+                diffs_tg[tasks_by_id[iid].task_id].append(t_score - greedy_map[iid])
+        if diffs_tg:
+            d_mean, d_lo, d_hi = cluster_bootstrap_paired_diff(
+                diffs_tg, b_tasks=b_tasks, seed=config.seed
+            )
+            paired_contrast_rows.append(
+                {
+                    "contrast": "thinking_minus_greedy_lcb",
+                    "arch_pair": m_arch,
+                    "lhs": f"{m_id}:thinking:N=1",
+                    "rhs": f"{m_id}:greedy:N=1",
+                    "mean_diff": round(d_mean, 4),
+                    "ci95_low": round(d_lo, 4),
+                    "ci95_high": round(d_hi, 4),
+                    "paired_tasks": len(diffs_tg),
+                }
+            )
+        for reg in ("self_generated", "combined"):
+            bon_map = method_inst_scores.get((m_id, reg, "codet_sqrt", 16), {})
+            if not bon_map:
+                continue
+            diffs_bt: dict[str, list[float]] = defaultdict(list)
+            for iid, t_score in think_map.items():
+                if iid in bon_map and iid in tasks_by_id:
+                    diffs_bt[tasks_by_id[iid].task_id].append(bon_map[iid] - t_score)
+            if diffs_bt:
+                d_mean, d_lo, d_hi = cluster_bootstrap_paired_diff(
+                    diffs_bt, b_tasks=b_tasks, seed=config.seed
+                )
+                paired_contrast_rows.append(
+                    {
+                        "contrast": "best_of_16_minus_thinking_lcb",
+                        "arch_pair": m_arch,
+                        "lhs": f"{m_id}:{reg}:codet_sqrt:N=16",
+                        "rhs": f"{m_id}:thinking:N=1",
+                        "mean_diff": round(d_mean, 4),
+                        "ci95_low": round(d_lo, 4),
+                        "ci95_high": round(d_hi, 4),
+                        "paired_tasks": len(diffs_bt),
+                    }
+                )
+
     # 5. Tier-1 error breakdown & Tier-2 blinded annotation packet FROM FROZEN DECISIONS (Fix #11)
     matrix_by_cand_source: dict[tuple[str, str], list[ExecutionMatrixRecord]] = defaultdict(list)
     for mr in matrix_rows:

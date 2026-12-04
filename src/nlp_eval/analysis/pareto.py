@@ -1,0 +1,95 @@
+"""Paper tables (CSV/Markdown/LaTeX) and static PNG Pareto/scaling charts."""
+
+import csv
+from pathlib import Path
+from typing import Any
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+
+def write_summary_tables(
+    rows: list[dict[str, Any]],
+    *,
+    out_dir: Path,
+    stem: str,
+) -> tuple[Path, Path, Path]:
+    """Write identical summary tables as CSV, Markdown, and LaTeX."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    csv_path = out_dir / f"{stem}.csv"
+    md_path = out_dir / f"{stem}.md"
+    tex_path = out_dir / f"{stem}.tex"
+
+    headers = list(rows[0].keys()) if rows else ["empty"]
+
+    with csv_path.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=headers)
+        writer.writeheader()
+        if rows:
+            writer.writerows(rows)
+
+    md_lines = [
+        "| " + " | ".join(headers) + " |",
+        "| " + " | ".join("---" for _ in headers) + " |",
+    ]
+    for r in rows:
+        md_lines.append("| " + " | ".join(str(r.get(h, "")) for h in headers) + " |")
+    md_path.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+
+    cols = "l" * len(headers)
+    tex_lines = [
+        f"\\begin{{tabular}}{{{cols}}}",
+        "\\hline",
+        " & ".join(h.replace("_", "\\_") for h in headers) + " \\\\",
+        "\\hline",
+    ]
+    for r in rows:
+        vals = [str(r.get(h, "")).replace("_", "\\_") for h in headers]
+        tex_lines.append(" & ".join(vals) + " \\\\")
+    tex_lines.extend(["\\hline", "\\end{tabular}"])
+    tex_path.write_text("\n".join(tex_lines) + "\n", encoding="utf-8")
+
+    return csv_path, md_path, tex_path
+
+
+def render_pareto_plot(
+    points: list[dict[str, Any]],
+    *,
+    x_key: str,
+    y_key: str,
+    x_label: str,
+    title: str,
+    out_path: Path,
+) -> Path:
+    """Render a clean static PNG scatter/line Pareto chart."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig, ax = plt.subplots(figsize=(7.5, 4.8), dpi=150)
+
+    by_series: dict[str, list[tuple[float, float]]] = {}
+    for pt in points:
+        xv = pt.get(x_key)
+        yv = pt.get(y_key)
+        if xv is None or yv is None:
+            continue
+        series = str(pt.get("series", "model"))
+        by_series.setdefault(series, []).append((float(xv), float(yv)))
+
+    for series, coords in sorted(by_series.items()):
+        coords_sorted = sorted(coords, key=lambda c: c[0])
+        xs = [c[0] for c in coords_sorted]
+        ys = [c[1] for c in coords_sorted]
+        ax.plot(xs, ys, marker="o", linewidth=1.8, label=series)
+
+    ax.set_xlabel(x_label)
+    ax.set_ylabel("Held-Out Accuracy")
+    ax.set_title(title)
+    ax.set_ylim(-0.02, 1.05)
+    ax.grid(True, linestyle="--", alpha=0.4)
+    if by_series:
+        ax.legend(fontsize=8)
+    fig.tight_layout()
+    fig.savefig(out_path)
+    plt.close(fig)
+    return out_path

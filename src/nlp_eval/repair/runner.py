@@ -1,0 +1,302 @@
+"""Matched-budget iterative Repair Trajectory ablation driven strictly by Selection Tests.
+
+ADR-0002 INVARIANT: Never imports final-evaluation modules or reads final evaluation tests.
+"""
+
+from collections.abc import Sequence
+from pathlib import Path
+
+from nlp_eval.config import ExperimentConfig, ModelSpec
+from nlp_eval.datasets.selection import SelectionTaskView, estimate_tokens_conservative
+from nlp_eval.gateways.adapter import GatewayAdapter, GatewayRequest
+from nlp_eval.gateways.budget import AtomicBudgetLedger
+from nlp_eval.gateways.cache import ResponseCache
+from nlp_eval.generation.extract import extract_and_sanitize_python
+from nlp_eval.sandbox.docker_runner import DockerSandboxRunner
+from nlp_eval.schemas import (
+    CandidateRecord,
+    ContainersLock,
+    ModelsLock,
+    RepairCheckpoint,
+    RepairRegime,
+    RepairTrajectoryRecord,
+    SandboxResult,
+    SelectionTestRecord,
+)
+from nlp_eval.selection.matrix import build_selection_sandbox_request
+from nlp_eval.storage import read_json, read_jsonl, write_jsonl_atomic
+
+_SYSTEM_REPAIR = (
+    "You are an expert Python debugging assistant. Fix the code based on the failing "
+    "selection test feedback and return the complete corrected solution inside a single "
+    "```python``` block."
+)
+
+
+def truncate_feedback(text: str, *, max_tokens: int = 400) -> tuple[str, int]:
+    """Truncate failure feedback strictly to <= max_tokens (conservative 3 chars/token)."""
+    max_chars = max(0, max_tokens * 3)
+    if len(text) <= max_chars:
+        return text, estimate_tokens_conservative(text)
+    suffix = "...[truncated]"
+    keep = max(0, max_chars - len(suffix))
+    truncated = text[:keep] + suffix
+    return truncated, min(max_tokens, estimate_tokens_conservative(truncated))
+
+
+def build_repair_messages(
+    task: SelectionTaskView,
+    latest_code: str,
+    failing_feedback: str,
+    *,
+    max_feedback_tokens: int = 400,
+    max_input_tokens: int = 2500,
+) -> tuple[list[dict[str, str]], str, int]:
+    """Build fixed non-growing sliding-window repair messages respecting input token bounds."""
+    feedback_excerpt, fb_tokens = truncate_feedback(
+        failing_feedback, max_tokens=max_feedback_tokens
+    )
+    overhead = (
+        estimate_tokens_conservative(_SYSTEM_REPAIR)
+        + estimate_tokens_conservative(task.prompt)
+        + fb_tokens
+        + 60
+    )
+    allowed_code_tokens = max(100, max_input_tokens - overhead)
+    code_clipped, _ = truncate_feedback(latest_code, max_tokens=allowed_code_tokens)
+
+    user_content = (
+        f"Problem specification:\n{task.prompt}\n\n"
+        f"Current candidate solution:\n```python\n{code_clipped}\n```\n\n"
+        f"Failing selection test feedback:\n{feedback_excerpt}\n\n"
+        "Provide the corrected complete Python solution."
+    )
+    messages = [
+        {"role": "system", "content": _SYSTEM_REPAIR},
+        {"role": "user", "content": user_content},
+    ]
+    return messages, feedback_excerpt, fb_tokens
+
+
+def _evaluate_candidate_on_selection_tests(
+    code: str,
+    candidate_stub: CandidateRecord,
+    tests: Sequence[SelectionTestRecord],
+    task: SelectionTaskView,
+    *,
+    runner: DockerSandboxRunner,
+    image_ref: str,
+    config: ExperimentConfig,
+) -> tuple[bool, str | None]:
+    """Run candidate on all regime selection tests; return (all_passed, first_failure_feedback)."""
+    cand_for_exec = candidate_stub.model_copy(update={"sanitized_code": code})
+    for test in tests:
+        req = build_selection_sandbox_request(
+            cand_for_exec,
+            test,
+            task,
+            image_ref=image_ref,
+            config=config,
+        )
+        res: SandboxResult = runner.execute(req)
+        if res.status != "pass":
+            fb = (
+                f"Test {test.test_id} failed (status={res.status}, "
+                f"exception={res.exception_type}):\n"
+                f"Input/Assert: {test.code_or_input[:300]}\n"
+                f"Details: {res.stderr_tail}"
+            )
+            return False, fb
+    return True, None
+
+
+async def run_repair(
+    config: ExperimentConfig,
+    *,
+    max_turns: int = 4,
+    regimes: Sequence[RepairRegime] = ("self_generated", "native_visible"),
+    sandbox_runner: DockerSandboxRunner | None = None,
+    image_ref: str | None = None,
+    adapters_by_gateway: dict[str, GatewayAdapter] | None = None,
+) -> list[RepairTrajectoryRecord]:
+    """Run matched-budget sequential Repair Trajectories driven strictly by Selection Tests."""
+    run_dir = Path(config.runs_dir) / config.experiment_id
+    models_lock = read_json(run_dir / "models.lock.json", ModelsLock)
+    tasks_by_id = {
+        t.task_instance_id: t
+        for t in read_jsonl(run_dir / "selection_tasks.jsonl", SelectionTaskView)
+    }
+    candidates = read_jsonl(run_dir / "candidates.jsonl", CandidateRecord)
+    sel_tests_path = run_dir / "selection_tests.jsonl"
+    self_tests = (
+        read_jsonl(sel_tests_path, SelectionTestRecord) if sel_tests_path.exists() else []
+    )
+
+    if image_ref is None:
+        containers_lock = read_json(run_dir / "containers.lock.json", ContainersLock)
+        resolved_image = containers_lock.images.get("selection") or next(
+            iter(containers_lock.images.values())
+        )
+    else:
+        resolved_image = image_ref
+
+    runner = sandbox_runner or DockerSandboxRunner()
+    if adapters_by_gateway is not None:
+        adapters = dict(adapters_by_gateway)
+    else:
+        cache = ResponseCache(run_dir / "cache.sqlite3")
+        ledger = AtomicBudgetLedger(
+            hard_cap_usd=config.budget.hard_cap_usd,
+            ledger_path=run_dir / "cost_ledger.jsonl",
+        )
+        adapters = {
+            gw_name: GatewayAdapter(
+                gw_cfg,
+                cache=cache,
+                budget_ledger=ledger,
+                max_retries=config.budget.max_retries,
+            )
+            for gw_name, gw_cfg in config.gateways.items()
+        }
+
+    specs_by_id: dict[str, ModelSpec] = {m.model_id: m for m in config.models}
+    greedy_by_key: dict[tuple[str, str], CandidateRecord] = {
+        (c.model_id, c.task_instance_id): c
+        for c in candidates
+        if c.stage == "code_gen" and c.decoding_mode == "greedy"
+    }
+    self_by_key: dict[tuple[str, str], list[SelectionTestRecord]] = {}
+    for st in self_tests:
+        if st.ast_valid and st.model_id is not None:
+            self_by_key.setdefault((st.model_id, st.task_instance_id), []).append(st)
+
+    trajectories: list[RepairTrajectoryRecord] = []
+
+    for locked_model in models_lock.models:
+        if locked_model.role != "small_primary":
+            continue
+        spec = specs_by_id[locked_model.model_id]
+        adapter = adapters[spec.gateway]
+
+        for task_instance_id, task in sorted(tasks_by_id.items()):
+            greedy = greedy_by_key.get((locked_model.model_id, task_instance_id))
+            if greedy is None:
+                continue
+
+            for regime in regimes:
+                tests = (
+                    [t for t in task.native_visible_tests if t.ast_valid]
+                    if regime == "native_visible"
+                    else self_by_key.get((locked_model.model_id, task_instance_id), [])
+                )
+                if not tests:
+                    continue
+
+                traj_id = f"{locked_model.model_id}::{task_instance_id}::repair::{regime}"
+                checkpoints: list[RepairCheckpoint] = []
+                current_code = greedy.sanitized_code
+
+                passed, feedback = _evaluate_candidate_on_selection_tests(
+                    current_code,
+                    greedy,
+                    tests,
+                    task,
+                    runner=runner,
+                    image_ref=resolved_image,
+                    config=config,
+                )
+                fb_excerpt_0, fb_tok_0 = (
+                    truncate_feedback(
+                        feedback, max_tokens=config.budget.max_repair_feedback_tokens
+                    )
+                    if feedback is not None
+                    else (None, 0)
+                )
+                checkpoints.append(
+                    RepairCheckpoint(
+                        turn=0,
+                        candidate_id=greedy.candidate_id,
+                        code=current_code,
+                        cache_key=greedy.cache_key,
+                        selection_passed=passed,
+                        feedback_excerpt=fb_excerpt_0,
+                        feedback_tokens=fb_tok_0,
+                    )
+                )
+
+                stopped_early = passed
+                stop_turn = 0
+
+                if not passed:
+                    for turn in range(1, max_turns + 1):
+                        assert feedback is not None
+                        messages, _, _ = build_repair_messages(
+                            task,
+                            current_code,
+                            feedback,
+                            max_feedback_tokens=config.budget.max_repair_feedback_tokens,
+                            max_input_tokens=config.budget.max_input_tokens_repair,
+                        )
+                        resp = await adapter.complete(
+                            GatewayRequest(
+                                model=locked_model,
+                                stage="repair",
+                                messages=messages,
+                                temperature=0.2,
+                                top_p=0.95,
+                                max_tokens=config.budget.max_output_tokens,
+                                max_input_tokens=config.budget.max_input_tokens_repair,
+                                reasoning_enabled=False,
+                                sample_idx=turn,
+                                cache_stage_tag=f"repair:{regime}:turn{turn}",
+                            )
+                        )
+                        ext = extract_and_sanitize_python(resp.content)
+                        current_code = ext.sanitized_code
+                        passed, feedback = _evaluate_candidate_on_selection_tests(
+                            current_code,
+                            greedy,
+                            tests,
+                            task,
+                            runner=runner,
+                            image_ref=resolved_image,
+                            config=config,
+                        )
+                        fb_ex, fb_tok = (
+                            truncate_feedback(
+                                feedback, max_tokens=config.budget.max_repair_feedback_tokens
+                            )
+                            if feedback is not None
+                            else (None, 0)
+                        )
+                        checkpoints.append(
+                            RepairCheckpoint(
+                                turn=turn,
+                                candidate_id=f"{traj_id}::turn{turn}",
+                                code=current_code,
+                                cache_key=resp.cache_key,
+                                selection_passed=passed,
+                                feedback_excerpt=fb_ex,
+                                feedback_tokens=fb_tok,
+                            )
+                        )
+                        stop_turn = turn
+                        if passed:
+                            stopped_early = True
+                            break
+
+                trajectories.append(
+                    RepairTrajectoryRecord(
+                        trajectory_id=traj_id,
+                        task_instance_id=task_instance_id,
+                        task_id=task.task_id,
+                        model_id=locked_model.model_id,
+                        selection_regime=regime,
+                        stopped_early=stopped_early,
+                        stop_turn=stop_turn,
+                        checkpoints=checkpoints,
+                    )
+                )
+
+    write_jsonl_atomic(run_dir / "repair_trajectories.jsonl", trajectories)
+    return trajectories

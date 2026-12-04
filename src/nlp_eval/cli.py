@@ -6,10 +6,16 @@ from typing import Annotated, Literal
 
 import typer
 
+from nlp_eval.analysis.runner import run_analysis
 from nlp_eval.config import load_experiment_config
 from nlp_eval.datasets.prepare import prepare_datasets_from_fixtures
+from nlp_eval.evaluation.heldout_eval import run_heldout_evaluation
 from nlp_eval.gateways.budget import BudgetExceededError
 from nlp_eval.gateways.preflight import run_preflight
+from nlp_eval.generation.runner import run_generate, run_generate_tests
+from nlp_eval.repair.runner import run_repair
+from nlp_eval.selection.matrix import run_selection_matrix
+from nlp_eval.selection.policies import run_offline_selection
 
 app = typer.Typer(
     name="nlp-eval",
@@ -112,40 +118,91 @@ def generate(
     ] = "main",
 ) -> None:
     """Generate greedy N=1 and sampled N=16 Candidate Pools into candidates.jsonl."""
-    _not_implemented(f"generate (subset={subset}, ablation={ablation})", config)
+    exp_cfg = load_experiment_config(config)
+    try:
+        records = asyncio.run(run_generate(exp_cfg, subset=subset, ablation=ablation))
+    except Exception as exc:
+        typer.echo(f"Generation failed: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"Saved {len(records)} candidates (subset={subset}, ablation={ablation}).")
 
 
 @app.command("generate-tests")
-def generate_tests(config: ConfigOption) -> None:
+def generate_tests(
+    config: ConfigOption,
+    subset: Annotated[
+        Literal["pilot", "full"],
+        typer.Option("--subset", help="Run pilot or full subset for self-test synthesis."),
+    ] = "pilot",
+) -> None:
     """Synthesize and AST-validate Self-Generated Tests for small models."""
-    _not_implemented("generate-tests", config)
+    exp_cfg = load_experiment_config(config)
+    try:
+        tests, discarded = asyncio.run(run_generate_tests(exp_cfg, subset=subset))
+    except Exception as exc:
+        typer.echo(f"Self-test generation failed: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"Saved {len(tests)} valid self-generated tests ({discarded} discarded).")
 
 
 @app.command("run-selection-matrix")
-def run_selection_matrix(config: ConfigOption) -> None:
+def run_selection_matrix_cmd(config: ConfigOption) -> None:
     """Execute Candidate Pools against Selection Tests inside the Linux Docker sandbox."""
-    _not_implemented("run-selection-matrix", config)
+    exp_cfg = load_experiment_config(config)
+    try:
+        rows = run_selection_matrix(exp_cfg)
+    except Exception as exc:
+        typer.echo(f"Selection matrix execution failed: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"Recorded {len(rows)} N x M execution matrix entries.")
 
 
 @app.command("repair")
 def repair(config: ConfigOption) -> None:
     """Run matched-budget iterative Repair Trajectories driven by Selection Tests."""
-    _not_implemented("repair", config)
+    exp_cfg = load_experiment_config(config)
+    try:
+        trajs = asyncio.run(run_repair(exp_cfg))
+    except Exception as exc:
+        typer.echo(f"Repair ablation failed: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"Saved {len(trajs)} iterative repair trajectories.")
 
 
 @app.command("select")
 def select(config: ConfigOption) -> None:
     """Run offline Selection Policies (CodeT, MBR-EXEC, pass-count) over Execution Matrix."""
-    _not_implemented("select", config)
+    exp_cfg = load_experiment_config(config)
+    try:
+        decisions = run_offline_selection(exp_cfg)
+    except Exception as exc:
+        typer.echo(f"Offline selection failed: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"Computed {len(decisions)} frozen offline selection decisions.")
 
 
 @app.command("evaluate-heldout")
 def evaluate_heldout(config: ConfigOption) -> None:
     """Run isolated post-hoc Final Evaluation Tests inside pinned Docker containers."""
-    _not_implemented("evaluate-heldout", config)
+    exp_cfg = load_experiment_config(config)
+    try:
+        rows = run_heldout_evaluation(exp_cfg)
+    except Exception as exc:
+        typer.echo(f"Held-out evaluation failed: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"Recorded {len(rows)} held-out evaluation results.")
 
 
 @app.command("analyze")
 def analyze(config: ConfigOption) -> None:
     """Compute Pareto tables/plots, bootstrap CIs, Tier-1 breakdown, and Tier-2 packet."""
-    _not_implemented("analyze", config)
+    exp_cfg = load_experiment_config(config)
+    try:
+        artifacts = run_analysis(exp_cfg)
+    except Exception as exc:
+        typer.echo(f"Analysis failed: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(
+        f"Analysis complete -> {artifacts.analysis_dir} "
+        f"({len(artifacts.plot_paths)} plots, CSV/MD/TeX tables, Tier-2 packet)."
+    )

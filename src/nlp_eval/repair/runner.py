@@ -3,6 +3,7 @@
 ADR-0002 INVARIANT: Never imports final-evaluation modules or reads final evaluation tests.
 """
 
+import asyncio
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -161,6 +162,7 @@ async def run_repair(
     sandbox_runner: DockerSandboxRunner | None = None,
     image_ref: str | None = None,
     adapters_by_gateway: dict[str, GatewayAdapter] | None = None,
+    max_concurrency: int | None = None,
 ) -> list[RepairTrajectoryRecord]:
     """Run matched-budget sequential Repair Trajectories driven strictly by Selection Tests."""
     run_dir = Path(config.runs_dir) / config.experiment_id
@@ -211,6 +213,13 @@ async def run_repair(
         if st.ast_valid and st.model_id is not None:
             self_by_key.setdefault((st.model_id, st.task_instance_id), []).append(st)
 
+    eff_conc = (
+        max_concurrency
+        if max_concurrency is not None
+        else (1 if sandbox_runner is not None else 6)
+    )
+    sem = asyncio.Semaphore(max(1, eff_conc))
+    out_path = run_dir / "repair_trajectories.jsonl"
     trajectories: list[RepairTrajectoryRecord] = []
 
     for locked_model in models_lock.models:
@@ -224,11 +233,20 @@ async def run_repair(
             continue
         adapter = adapters[spec.gateway]
 
+        traj_jobs: list[
+            tuple[
+                str,
+                SelectionTaskView,
+                CandidateRecord,
+                str,
+                RepairRegime,
+                list[SelectionTestRecord],
+            ]
+        ] = []
         for task_instance_id, task in sorted(tasks_by_id.items()):
             greedy = greedy_by_key.get((locked_model.model_id, task_instance_id))
             if greedy is None:
                 continue
-
             task_image = resolve_selection_image(task.benchmark, containers_lock, image_ref)
             for regime in regimes:
                 tests = (
@@ -238,13 +256,42 @@ async def run_repair(
                 )
                 if not tests:
                     continue
+                traj_jobs.append((task_instance_id, task, greedy, task_image, regime, tests))
 
-                traj_id = f"{locked_model.model_id}::{task_instance_id}::repair::{regime}"
-                checkpoints: list[RepairCheckpoint] = []
-                current_code = greedy.sanitized_code
+        async def _run_one_trajectory(
+            job: tuple[
+                str,
+                SelectionTaskView,
+                CandidateRecord,
+                str,
+                RepairRegime,
+                list[SelectionTestRecord],
+            ],
+            lm: object = locked_model,
+            adp: GatewayAdapter = adapter,
+        ) -> RepairTrajectoryRecord:
+            from nlp_eval.schemas import LockedModelEntry
 
-                passed, pass_cnt, tot_cnt, feedback = _evaluate_candidate_on_selection_tests(
-                    current_code,
+            assert isinstance(lm, LockedModelEntry)
+            task_instance_id, task, greedy, task_image, regime, tests = job
+            traj_id = f"{lm.model_id}::{task_instance_id}::repair::{regime}"
+            checkpoints: list[RepairCheckpoint] = []
+            current_code = greedy.sanitized_code
+
+            async def _eval_code(code_str: str) -> tuple[bool, int, int, str | None]:
+                if eff_conc <= 1:
+                    return _evaluate_candidate_on_selection_tests(
+                        code_str,
+                        greedy,
+                        tests,
+                        task,
+                        runner=runner,
+                        image_ref=task_image,
+                        config=config,
+                    )
+                return await asyncio.to_thread(
+                    _evaluate_candidate_on_selection_tests,
+                    code_str,
                     greedy,
                     tests,
                     task,
@@ -252,6 +299,9 @@ async def run_repair(
                     image_ref=task_image,
                     config=config,
                 )
+
+            async with sem:
+                passed, pass_cnt, tot_cnt, feedback = await _eval_code(current_code)
                 fb_excerpt_0, fb_tok_0 = (
                     truncate_feedback(
                         feedback, max_tokens=config.budget.max_repair_feedback_tokens
@@ -287,9 +337,9 @@ async def run_repair(
                             max_feedback_tokens=config.budget.max_repair_feedback_tokens,
                             max_input_tokens=config.budget.max_input_tokens_repair,
                         )
-                        resp = await adapter.complete(
+                        resp = await adp.complete(
                             GatewayRequest(
-                                model=locked_model,
+                                model=lm,
                                 stage="repair",
                                 messages=messages,
                                 temperature=0.2,
@@ -303,17 +353,7 @@ async def run_repair(
                         )
                         ext = extract_and_sanitize_python(resp.content)
                         current_code = ext.sanitized_code
-                        passed, pass_cnt, tot_cnt, feedback = (
-                            _evaluate_candidate_on_selection_tests(
-                                current_code,
-                                greedy,
-                                tests,
-                                task,
-                                runner=runner,
-                                image_ref=task_image,
-                                config=config,
-                            )
-                        )
+                        passed, pass_cnt, tot_cnt, feedback = await _eval_code(current_code)
                         fb_ex, fb_tok = (
                             truncate_feedback(
                                 feedback, max_tokens=config.budget.max_repair_feedback_tokens
@@ -340,18 +380,23 @@ async def run_repair(
                             stopped_early = True
                             break
 
-                trajectories.append(
-                    RepairTrajectoryRecord(
-                        trajectory_id=traj_id,
-                        task_instance_id=task_instance_id,
-                        task_id=task.task_id,
-                        model_id=locked_model.model_id,
-                        selection_regime=regime,
-                        stopped_early=stopped_early,
-                        stop_turn=stop_turn,
-                        checkpoints=checkpoints,
-                    )
-                )
+            return RepairTrajectoryRecord(
+                trajectory_id=traj_id,
+                task_instance_id=task_instance_id,
+                task_id=task.task_id,
+                model_id=lm.model_id,
+                selection_regime=regime,
+                stopped_early=stopped_early,
+                stop_turn=stop_turn,
+                checkpoints=checkpoints,
+            )
 
-    write_jsonl_atomic(run_dir / "repair_trajectories.jsonl", trajectories)
+        if eff_conc <= 1:
+            model_trajs = [await _run_one_trajectory(j) for j in traj_jobs]
+        else:
+            model_trajs = list(await asyncio.gather(*(_run_one_trajectory(j) for j in traj_jobs)))
+        trajectories.extend(model_trajs)
+        write_jsonl_atomic(out_path, trajectories)
+
+    write_jsonl_atomic(out_path, trajectories)
     return trajectories

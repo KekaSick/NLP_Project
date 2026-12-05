@@ -99,6 +99,19 @@ def run_analysis(
     quant_by_model: dict[str, str] = {
         m.model_id: (m.quantization_pin or "unknown") for m in config.models
     }
+    reasoning_mode_by_model: dict[str, str] = {
+        m.model_id: m.reasoning_mode for m in config.models
+    }
+    reasoning_effort_by_model: dict[str, str | None] = {
+        m.model_id: m.reasoning_effort for m in config.models
+    }
+
+    def _single_attempt_decoding_label(model_id: str, mode: str) -> str:
+        """Distinguish stochastic native-reasoning N=1 from deterministic greedy T=0."""
+        if mode == "greedy" and reasoning_mode_by_model.get(model_id) == "native":
+            eff = reasoning_effort_by_model.get(model_id) or "medium"
+            return f"native_{eff}_n1"
+        return f"{mode}_n1"
 
     def _cost_efficiency_cols(
         model_id: str,
@@ -349,6 +362,7 @@ def run_analysis(
             {
                 "model_id": model_id,
                 "quantization": quant_by_model.get(model_id, "unknown"),
+                "decoding_label": f"sampled_n{budget_n}",
                 "regime": regime,
                 "policy": policy,
                 "budget_n": budget_n,
@@ -397,6 +411,7 @@ def run_analysis(
                 "method": method_label,
                 "model_id": model_id,
                 "architecture_type": m_arch,
+                "decoding_label": f"sampled_n{budget_n}",
                 "regime": regime,
                 "policy": policy,
                 "budget_n": budget_n,
@@ -469,10 +484,12 @@ def run_analysis(
         s_usd, s_flops, s_tokens, s_api_ms = _method_cost_for_candidates(
             m_id, [c.candidate_id for c in clean_cands], include_test_gen=False
         )
+        s_decoding_label = _single_attempt_decoding_label(m_id, mode)
         summary_rows.append(
             {
                 "model_id": m_id,
                 "quantization": quant_by_model.get(m_id, "unknown"),
+                "decoding_label": s_decoding_label,
                 "regime": mode,
                 "policy": "single_attempt",
                 "budget_n": 1,
@@ -507,11 +524,17 @@ def run_analysis(
             )
         s_arch = arch_by_model.get(m_id, "dense")
         s_solved = sum(s_map.values())
+        s_series_mode = (
+            f"native {reasoning_effort_by_model.get(m_id) or 'medium'} N=1"
+            if s_decoding_label.startswith("native_")
+            else f"{mode} N=1"
+        )
         pareto_rows.append(
             {
                 "method": f"{m_id}:{mode}:single_attempt:N=1",
                 "model_id": m_id,
                 "architecture_type": s_arch,
+                "decoding_label": s_decoding_label,
                 "regime": mode,
                 "policy": "single_attempt",
                 "budget_n": 1,
@@ -533,7 +556,7 @@ def run_analysis(
         )
         pareto_usd_pts.append(
             {
-                "series": f"{m_id} [{s_arch}] ({mode} N=1)",
+                "series": f"{m_id} [{s_arch}] ({s_series_mode})",
                 "arch": s_arch,
                 "x": s_usd,
                 "y": mean_acc,
@@ -542,7 +565,7 @@ def run_analysis(
         if s_flops is not None:
             pareto_flops_pts.append(
                 {
-                    "series": f"{m_id} [{s_arch}] ({mode} N=1)",
+                    "series": f"{m_id} [{s_arch}] ({s_series_mode})",
                     "arch": s_arch,
                     "x": s_flops,
                     "y": mean_acc,
@@ -599,6 +622,7 @@ def run_analysis(
                     "method": f"{m_id}:{reg}:repair:B={b}",
                     "model_id": m_id,
                     "architecture_type": r_arch,
+                    "decoding_label": f"repair_b{b}",
                     "regime": reg,
                     "policy": "iterative_repair",
                     "budget_n": b,
@@ -905,6 +929,13 @@ def run_analysis(
                 rhs == f"{l_id}:greedy:N=1" for l_id in c2_large_ids
             ):
                 is_conf = True
+        rhs_model = rhs.split(":", 1)[0] if ":" in rhs else ""
+        if ":greedy:N=1" in rhs:
+            row["rhs_decoding"] = _single_attempt_decoding_label(rhs_model, "greedy")
+        elif ":thinking:N=1" in rhs:
+            row["rhs_decoding"] = "thinking_n1"
+        else:
+            row["rhs_decoding"] = "sampled"
         row["analysis_tier"] = "confirmatory" if is_conf else "exploratory"
         row["holm_adjusted_p"] = ""
         if is_conf and isinstance(row.get("exact_mcnemar_p"), (int, float)):

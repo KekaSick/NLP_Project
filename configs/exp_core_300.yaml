@@ -1,12 +1,15 @@
-# Core-300 Confirmatory Study Configuration — Variant A (2026 2x2 Iso-FLOPs Matrix)
+# Core-300 Confirmatory Study Configuration — Variant A (2026 Cost-Efficient Open-Weight Tiers)
 # Spec: docs/specs/core-study-50-usd.md
-# Lineup: 2x2 2026 Dense vs. MoE (all N=16) + 1 Native Frontier Reference (N=1, 12k):
-#   Tier 1 (~10-12B active): qwen3.5-9b (9.65B dense) vs nemotron-3.5-super-vl (120B/12B MoE)
-#   Tier 2 (~21-31B active): gemma-4-31b-it (31.3B dense) vs tencent-hy3 (295B/21B MoE)
-#   Frontier (N=1):          gpt-6.1-sol (openai/flex, 12k native medium)
+# Lineup: 4 open-weight models across 2 approximate active-param tiers (Dense & MoE, all N=16)
+#         + 1 Native Frontier Reference (N=1, 12k). Family & quantization (bf16/nvfp4/fp4/fp8)
+#         are non-randomized nuisance factors (not a causal iso-FLOPs Dense-vs-MoE ablation):
+#   Tier 1 (~7-12B active):  qwen3.5-9b (9.65B dense, bf16) & nemotron-3.5-super-vl (120B/12B MoE, nvfp4)
+#   Tier 2 (~21-30B active): gemma-4-31b-it (31.3B dense, fp4) & tencent-hy3 (295B/21B MoE, fp8)
+#   Frontier (N=1):          gpt-6.1-sol (openai/flex, 12k native medium — stochastic N=1, not Greedy T=0)
 # Status: LOCAL PREPARATION READY — PAID RUNS ON HOLD PENDING EXPLICIT USER APPROVAL.
 # Strictly excludes all 15 legacy pilot tasks AND all 24 disjoint dev-24 tasks.
-# Empirical expected Core-300 spend: ~$5.63 (~$6.36 global) | max-cap+20%+prior: ~$46.82 <= $50.00.
+# Empirical expected Core-300 spend: ~$5.63 (~$6.36 global) | conservative preflight: $19.46
+# Mathematical max-cap+20%+prior: $46.82 <= $50.00 (verified 2026-12-05).
 
 experiment_id: exp-core-300-2026
 seed: 2026
@@ -15,7 +18,7 @@ subset_mode: full
 
 budget:
   # Global cash hard cap across legacy pilot + dev-24 + Core-300 ($50.00 ceiling;
-  # empirical expected total cash spend is ~$7.50, well below the $30 preferred target).
+  # empirical expected global cash spend is ~$6.36, well below the $30 preferred target).
   hard_cap_usd: 50.0
   prior_spend_ledger_paths:
     - runs/exp-main-2026/cost_ledger.jsonl

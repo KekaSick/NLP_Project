@@ -130,9 +130,12 @@ def prepare_datasets(
 def generate(
     config: ConfigOption,
     subset: Annotated[
-        Literal["pilot", "full"],
-        typer.Option("--subset", help="Run pilot (15 tasks) or full (464 instances) subset."),
-    ] = "pilot",
+        Literal["pilot", "full"] | None,
+        typer.Option(
+            "--subset",
+            help="Override config subset_mode ('pilot' or 'full'); defaults to config.subset_mode.",
+        ),
+    ] = None,
     ablation: Annotated[
         Literal["main", "thinking"],
         typer.Option(
@@ -151,11 +154,12 @@ def generate(
 ) -> None:
     """Generate greedy N=1 and sampled N=16 Candidate Pools into candidates.jsonl."""
     exp_cfg = load_experiment_config(config)
+    eff_subset: Literal["pilot", "full"] = subset if subset is not None else exp_cfg.subset_mode
     try:
         records = asyncio.run(
             run_generate(
                 exp_cfg,
-                subset=subset,
+                subset=eff_subset,
                 ablation=ablation,
                 max_concurrency=max_concurrency,
             )
@@ -163,16 +167,19 @@ def generate(
     except Exception as exc:
         typer.echo(f"Generation failed: {exc}", err=True)
         raise typer.Exit(code=1) from exc
-    typer.echo(f"Saved {len(records)} candidates (subset={subset}, ablation={ablation}).")
+    typer.echo(f"Saved {len(records)} candidates (subset={eff_subset}, ablation={ablation}).")
 
 
 @app.command("generate-tests")
 def generate_tests(
     config: ConfigOption,
     subset: Annotated[
-        Literal["pilot", "full"],
-        typer.Option("--subset", help="Run pilot or full subset for self-test synthesis."),
-    ] = "pilot",
+        Literal["pilot", "full"] | None,
+        typer.Option(
+            "--subset",
+            help="Override config subset_mode ('pilot' or 'full'); defaults to config.subset_mode.",
+        ),
+    ] = None,
     max_concurrency: Annotated[
         int,
         typer.Option(
@@ -184,14 +191,18 @@ def generate_tests(
 ) -> None:
     """Synthesize and AST-validate Self-Generated Tests for small models."""
     exp_cfg = load_experiment_config(config)
+    eff_subset: Literal["pilot", "full"] = subset if subset is not None else exp_cfg.subset_mode
     try:
         tests, discarded = asyncio.run(
-            run_generate_tests(exp_cfg, subset=subset, max_concurrency=max_concurrency)
+            run_generate_tests(exp_cfg, subset=eff_subset, max_concurrency=max_concurrency)
         )
     except Exception as exc:
         typer.echo(f"Self-test generation failed: {exc}", err=True)
         raise typer.Exit(code=1) from exc
-    typer.echo(f"Saved {len(tests)} valid self-generated tests ({discarded} discarded).")
+    typer.echo(
+        f"Saved {len(tests)} valid self-generated tests "
+        f"({discarded} discarded, subset={eff_subset})."
+    )
 
 
 @app.command("run-selection-matrix")

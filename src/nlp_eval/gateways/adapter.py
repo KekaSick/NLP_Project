@@ -598,12 +598,12 @@ class GatewayAdapter:
             if own_client:
                 await client.aclose()
 
-    async def fetch_openrouter_endpoint(
+    async def fetch_openrouter_endpoint_detailed(
         self, model_slug: str, endpoint_pin: str
-    ) -> dict[str, Any] | None:
-        """Fetch endpoint-specific pricing and supported_parameters for an OpenRouter route."""
+    ) -> tuple[dict[str, Any] | None, int | None, list[str]]:
+        """Fetch endpoint-specific metadata plus HTTP status and available endpoint tags."""
         if self.gateway_config.kind != "openrouter":
-            return None
+            return None, None, []
         url = f"{self.gateway_config.base_url.rstrip('/')}/models/{model_slug}/endpoints"
         own_client = self._external_client is None
         client = (
@@ -615,15 +615,27 @@ class GatewayAdapter:
         try:
             resp = await client.get(url, headers=self._headers())
             if resp.status_code != 200:
-                return None
+                return None, resp.status_code, []
             body = resp.json()
             endpoints = (body.get("data") or {}).get("endpoints") or []
+            tags: list[str] = []
             for ep in endpoints:
-                if isinstance(ep, dict) and str(ep.get("tag") or "") == endpoint_pin:
-                    return ep
-            return None
+                if isinstance(ep, dict):
+                    tag = str(ep.get("tag") or "")
+                    if tag:
+                        tags.append(tag)
+                    if tag == endpoint_pin:
+                        return ep, 200, tags
+            return None, 200, tags
         except Exception:
-            return None
+            return None, 0, []
         finally:
             if own_client:
                 await client.aclose()
+
+    async def fetch_openrouter_endpoint(
+        self, model_slug: str, endpoint_pin: str
+    ) -> dict[str, Any] | None:
+        """Fetch endpoint-specific pricing and supported_parameters for an OpenRouter route."""
+        ep, _, _ = await self.fetch_openrouter_endpoint_detailed(model_slug, endpoint_pin)
+        return ep

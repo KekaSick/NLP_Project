@@ -1014,4 +1014,343 @@ def test_latex_table_escapes_special_characters(tmp_path: Path) -> None:
     assert r"10\% \& \$5 \#1" in tex
 
 
+@pytest.mark.asyncio
+async def test_preflight_fails_fast_when_openrouter_endpoint_pin_missing(tmp_path: Path) -> None:
+    from nlp_eval.config import ExperimentConfig, GatewayConfig, ModelSpec
+    from nlp_eval.gateways.preflight import run_preflight
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:
+            if self.path.endswith("/models"):
+                body = json.dumps(
+                    {
+                        "data": [
+                            {
+                                "id": "qwen/qwen3.5-9b",
+                                "pricing": {"prompt": "0.00000010", "completion": "0.00000015"},
+                            }
+                        ]
+                    }
+                ).encode()
+            elif self.path.endswith("/models/qwen/qwen3.5-9b/endpoints"):
+                body = json.dumps(
+                    {"data": {"endpoints": [{"tag": "deepinfra/bf16", "pricing": {}}]}}
+                ).encode()
+            else:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        cfg = ExperimentConfig(
+            experiment_id="missing-pin-test",
+            runs_dir=tmp_path / "runs",
+            gateways={
+                "openrouter": GatewayConfig(
+                    kind="openrouter",
+                    base_url=f"http://127.0.0.1:{port}/api/v1",
+                    api_key_env="OPENROUTER_API_KEY",
+                )
+            },
+            models=[
+                ModelSpec(
+                    model_id="qwen3.5-9b",
+                    role="small_primary",
+                    gateway="openrouter",
+                    model_slug="qwen/qwen3.5-9b",
+                    endpoint_pin="nonexistent/bf16/flex",
+                    quantization_pin="bf16",
+                )
+            ],
+        )
+        with pytest.raises(ValueError, match="Pinned OpenRouter endpoint"):
+            await run_preflight(cfg)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_budget_ledger_recovers_dead_pid_stale_lock_and_reservations(tmp_path: Path) -> None:
+    import asyncio
+    import os
+
+    ledger_path = tmp_path / "cost_ledger.jsonl"
+    lock_path = ledger_path.with_suffix(".jsonl.lock")
+    res_path = ledger_path.with_suffix(".jsonl.reservations.json")
+
+    dead_pid = 999999
+    lock_path.write_text(str(dead_pid), encoding="ascii")
+    # Age lockfile past stale_grace_seconds
+    old_time = 1_000_000_000.0
+    os.utime(lock_path, (old_time, old_time))
+    res_path.write_text(
+        json.dumps({"orphaned-tok": {"usd": 0.90, "pid": dead_pid}}),
+        encoding="utf-8",
+    )
+
+    ledger = AtomicBudgetLedger(hard_cap_usd=1.0, ledger_path=ledger_path)
+
+    async def _run() -> None:
+        tok = await ledger.reserve(0.80)
+        await ledger.release(tok)
+
+    asyncio.run(_run())
+    assert not lock_path.exists()
+    assert not res_path.exists()
+
+
+def test_lcb_functional_harness_strict_bool_and_empty_suite_fails_closed() -> None:
+    from nlp_eval.datasets.heldout import HeldOutTaskRecord
+    from nlp_eval.evaluation.heldout_eval import (
+        _build_eval_requests,
+        _execute_heldout_requests,
+        _lcb_functional_harness,
+    )
+    from nlp_eval.sandbox.docker_runner import DockerSandboxRunner
+
+    # Strict bool vs int check in LCB functional harness
+    harness = _lcb_functional_harness("solve", [{"input": "1", "output": "1"}])
+    ns: dict[str, Any] = {}
+    exec(compile("def solve(x):\n    return True\n", "cand.py", "exec"), ns)
+    with pytest.raises(AssertionError):
+        exec(compile(harness, "harness.py", "exec"), ns)
+
+    # Empty LCB held-out suite must fail closed as infra_error, never pass!
+    empty_lcb = HeldOutTaskRecord(
+        task_instance_id="livecodebench:empty:default",
+        task_id="empty",
+        benchmark="livecodebench",
+        variant="default",
+        execution_mode="stdin_stdout",
+        livecodebench_private_tests=[],
+    )
+    _, _, passed, res = _execute_heldout_requests([], empty_lcb, DockerSandboxRunner())
+    assert passed is False
+    assert res.status == "infra_error"
+    assert res.exception_type == "EmptyHeldOutSuiteError"
+
+    # HumanEval+ plus suite gets expanded suite-level timeout (30s for default 10s per-test)
+    cfg = load_experiment_config(Path("configs/exp_core_300.yaml"))
+    he_task = HeldOutTaskRecord(
+        task_instance_id="humaneval_plus:HumanEval/1:default",
+        task_id="HumanEval/1",
+        benchmark="humaneval_plus",
+        variant="default",
+        entry_point="f",
+        starter_code="def f(x):\n",
+        execution_mode="python_test",
+        humaneval_canonical_solution="    return x\n",
+        humaneval_base_input=[[1]],
+        humaneval_plus_input=[[2], [3]],
+    )
+    reqs = dict(
+        _build_eval_requests(
+            "def f(x): return x",
+            he_task,
+            image_ref="python@sha256:" + "0" * 64,
+            config=cfg,
+        )
+    )
+    assert reqs["base"].timeout_seconds == 10.0
+    assert reqs["plus"].timeout_seconds == 30.0
+
+
+def test_analysis_labels_native_frontier_as_native_medium_not_greedy(tmp_path: Path) -> None:
+    import csv
+
+    from nlp_eval.analysis.runner import run_analysis
+    from nlp_eval.config import ExperimentConfig, GatewayConfig, ModelSpec
+    from nlp_eval.schemas import SelectionDecisionRecord
+    from nlp_eval.storage import write_jsonl_atomic
+
+    runs_dir = tmp_path / "runs"
+    run_dir = runs_dir / "native-label-exp"
+    cfg = ExperimentConfig(
+        experiment_id="native-label-exp",
+        runs_dir=runs_dir,
+        gateways={
+            "openrouter": GatewayConfig(
+                kind="openrouter",
+                base_url="https://openrouter.ai/api/v1",
+                api_key_env="OPENROUTER_API_KEY",
+            )
+        },
+        models=[
+            ModelSpec(
+                model_id="qwen3.5-9b",
+                role="small_primary",
+                architecture_type="dense",
+                gateway="openrouter",
+                model_slug="qwen/qwen3.5-9b",
+                reasoning_mode="none",
+            ),
+            ModelSpec(
+                model_id="gpt-6.1-sol",
+                role="large_frontier",
+                architecture_type="frontier",
+                gateway="openrouter",
+                model_slug="openai/gpt-6.1-sol",
+                reasoning_mode="native",
+                reasoning_effort="medium",
+                supports_temperature=False,
+                supports_top_p=False,
+            ),
+        ],
+    )
+    now = datetime.now(UTC)
+    task = SelectionTaskView(
+        task_instance_id="humaneval_plus:HumanEval/7:default",
+        task_id="HumanEval/7",
+        benchmark="humaneval_plus",
+        variant="default",
+        prompt="def f(x): return x",
+        entry_point="f",
+        execution_mode="python_test",
+        visible_tests_count=0,
+        visible_parse_status="empty",
+    )
+    cands = [
+        CandidateRecord(
+            candidate_id="qwen3.5-9b::humaneval_plus:HumanEval/7:default::greedy::0",
+            task_instance_id=task.task_instance_id,
+            task_id=task.task_id,
+            benchmark="humaneval_plus",
+            variant="default",
+            model_id="qwen3.5-9b",
+            stage="code_gen",
+            decoding_mode="greedy",
+            sample_idx=0,
+            cache_key="1" * 64,
+            raw_response="def f(x): return x",
+            extracted_code="def f(x): return x",
+            extraction_status="fenced",
+            sanitized_code="def f(x): return x",
+            sanitizer_applied=False,
+            created_at_utc=now,
+        ),
+        CandidateRecord(
+            candidate_id="qwen3.5-9b::humaneval_plus:HumanEval/7:default::sampled::0",
+            task_instance_id=task.task_instance_id,
+            task_id=task.task_id,
+            benchmark="humaneval_plus",
+            variant="default",
+            model_id="qwen3.5-9b",
+            stage="code_gen",
+            decoding_mode="sampled",
+            sample_idx=0,
+            cache_key="2" * 64,
+            raw_response="def f(x): return x",
+            extracted_code="def f(x): return x",
+            extraction_status="fenced",
+            sanitized_code="def f(x): return x",
+            sanitizer_applied=False,
+            created_at_utc=now,
+        ),
+        CandidateRecord(
+            candidate_id="gpt-6.1-sol::humaneval_plus:HumanEval/7:default::greedy::0",
+            task_instance_id=task.task_instance_id,
+            task_id=task.task_id,
+            benchmark="humaneval_plus",
+            variant="default",
+            model_id="gpt-6.1-sol",
+            stage="code_gen",
+            decoding_mode="greedy",
+            sample_idx=0,
+            cache_key="3" * 64,
+            raw_response="def f(x): return x",
+            extracted_code="def f(x): return x",
+            extraction_status="fenced",
+            sanitized_code="def f(x): return x",
+            sanitizer_applied=False,
+            created_at_utc=now,
+        ),
+    ]
+    decs = [
+        SelectionDecisionRecord(
+            task_instance_id=task.task_instance_id,
+            task_id=task.task_id,
+            model_id="qwen3.5-9b",
+            selection_regime="combined",
+            policy="codet_sqrt",
+            budget_n=1,
+            subsample_id=0,
+            subsample_indices=[0],
+            selected_candidate_id=cands[1].candidate_id,
+            tied_candidate_ids=[cands[1].candidate_id],
+            selection_applicable=False,
+            fallback_reason="empty_selection_suite",
+            selected_in_modal_cluster=None,
+        )
+    ]
+    held = [
+        HeldOutResultRecord(
+            target_kind="candidate",
+            target_id=c.candidate_id,
+            task_instance_id=task.task_instance_id,
+            task_id=task.task_id,
+            benchmark="humaneval_plus",
+            model_id=c.model_id,
+            passed=True,
+            result=SandboxResult(
+                status="pass",
+                exception_type=None,
+                stderr_tail="",
+                duration_ms=5,
+                container_exit_code=0,
+            ),
+            image_digest="python@sha256:" + "0" * 64,
+        )
+        for c in cands
+    ]
+    costs = [
+        CostRecord(
+            request_id=f"r-{i}",
+            cache_key=c.cache_key,
+            model_id=c.model_id,
+            gateway="openrouter",
+            stage="code_gen",
+            prompt_tokens=100,
+            completion_tokens=100,
+            snapshot_usd=0.001,
+            gateway_reported_usd=0.001,
+            latency_ms=50,
+            timestamp_utc=now,
+        )
+        for i, c in enumerate(cands)
+    ]
+    write_jsonl_atomic(run_dir / "selection_tasks.jsonl", [task])
+    write_jsonl_atomic(run_dir / "candidates.jsonl", cands)
+    write_jsonl_atomic(run_dir / "selection_decisions.jsonl", decs)
+    write_jsonl_atomic(run_dir / "heldout_results.jsonl", held)
+    write_jsonl_atomic(run_dir / "cost_ledger.jsonl", costs)
+
+    artifacts = run_analysis(cfg, b_tasks=20, tier2_target_count=10)
+    with artifacts.summary_csv.open(encoding="utf-8") as f:
+        s_rows = list(csv.DictReader(f))
+    frontier_row = [r for r in s_rows if r["model_id"] == "gpt-6.1-sol"][0]
+    small_greedy_row = [
+        r for r in s_rows if r["model_id"] == "qwen3.5-9b" and r["policy"] == "single_attempt"
+    ][0]
+    assert frontier_row["decoding_label"] == "native_medium_n1"
+    assert small_greedy_row["decoding_label"] == "greedy_n1"
+
+    with artifacts.paired_contrasts_csv.open(encoding="utf-8") as f:
+        c_rows = list(csv.DictReader(f))
+    c2_row = [r for r in c_rows if r["contrast"] == "small_at_n_minus_large_greedy"][0]
+    assert c2_row["rhs_decoding"] == "native_medium_n1"
+    assert c2_row["analysis_tier"] == "confirmatory"
+
+
 

@@ -485,7 +485,6 @@ def simulate_hierarchical_seeds(
     #   ICC = icc_target EXACTLY!
     p10 = (q_target + delta) / 2.0
     p01 = (q_target - delta) / 2.0
-    p00 = max(0.0, 1.0 - p10 - p01)
     max_r = max(r_values)
 
     results = {}

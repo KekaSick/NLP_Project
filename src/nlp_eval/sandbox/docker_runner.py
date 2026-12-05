@@ -131,7 +131,7 @@ def run_one_job(item):
                         "status": "fail",
                         "exception_type": exc_name,
                         "stderr_tail": err_tail,
-                        "normalized_output": norm_out,
+                        "normalized_output": None,
                         "duration_ms": dur,
                     }
                 if expected_stdout is not None and norm_out != expected_stdout.strip():

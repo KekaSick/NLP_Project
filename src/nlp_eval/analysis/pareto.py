@@ -10,6 +10,22 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 
+def _escape_latex(text: str) -> str:
+    """Escape LaTeX special characters for table cells."""
+    replacements = (
+        ("\\", "\\textbackslash{}"),
+        ("&", "\\&"),
+        ("%", "\\%"),
+        ("$", "\\$"),
+        ("#", "\\#"),
+        ("_", "\\_"),
+    )
+    out = text
+    for old, new in replacements:
+        out = out.replace(old, new)
+    return out
+
+
 def write_summary_tables(
     rows: list[dict[str, Any]],
     *,
@@ -42,11 +58,11 @@ def write_summary_tables(
     tex_lines = [
         f"\\begin{{tabular}}{{{cols}}}",
         "\\hline",
-        " & ".join(h.replace("_", "\\_") for h in headers) + " \\\\",
+        " & ".join(_escape_latex(h) for h in headers) + " \\\\",
         "\\hline",
     ]
     for r in rows:
-        vals = [str(r.get(h, "")).replace("_", "\\_") for h in headers]
+        vals = [_escape_latex(str(r.get(h, ""))) for h in headers]
         tex_lines.append(" & ".join(vals) + " \\\\")
     tex_lines.extend(["\\hline", "\\end{tabular}"])
     tex_path.write_text("\n".join(tex_lines) + "\n", encoding="utf-8")

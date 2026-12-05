@@ -5,11 +5,13 @@ ADR-0002 INVARIANT: Reads strictly from SelectionTaskView; never imports held-ou
 
 from nlp_eval.datasets.selection import SelectionTaskView
 
-PROMPT_TEMPLATE_VERSION = "v1.0"
+PROMPT_TEMPLATE_VERSION = "v1.1"
 
 _SYSTEM_CODE = (
     f"[{PROMPT_TEMPLATE_VERSION}] You are an expert Python programmer. "
-    "Return a complete, self-contained Python solution inside a single ```python``` code block."
+    "Return a complete, self-contained Python solution inside a single ```python``` code block. "
+    "Write concise, directly executable code only: do not include step-by-step reasoning, "
+    "derivations, trace walkthroughs, or lengthy explanatory comments or docstrings."
 )
 
 _SYSTEM_SELF_TESTS_PY = (

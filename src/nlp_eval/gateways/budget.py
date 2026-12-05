@@ -1,6 +1,7 @@
 """Atomic in-flight USD budget ledger and cost estimation helpers."""
 
 import asyncio
+import json
 import os
 import time
 from collections.abc import Sequence
@@ -115,7 +116,7 @@ def compute_estimated_flops(
 
 
 class AtomicBudgetLedger:
-    """Async-safe budget guard enforcing spent + reserved_inflight <= hard_cap_usd."""
+    """Async- and cross-process-safe budget guard enforcing spent + reserved <= hard_cap_usd."""
 
     def __init__(
         self,
@@ -129,12 +130,65 @@ class AtomicBudgetLedger:
         self.hard_cap_usd = float(hard_cap_usd)
         self.ledger_path = ledger_path
         self._prior_ledger_paths = list(prior_ledger_paths)
+        self._all_ledger_paths: list[Path] = list(prior_ledger_paths)
+        if ledger_path is not None:
+            self._all_ledger_paths.append(ledger_path)
+        self._reservations_path: Path | None = (
+            ledger_path.with_suffix(ledger_path.suffix + ".reservations.json")
+            if ledger_path is not None
+            else None
+        )
         self._lock = asyncio.Lock()
         self._reservations: dict[str, float] = {}
-        all_paths: list[Path] = list(prior_ledger_paths)
-        if ledger_path is not None:
-            all_paths.append(ledger_path)
-        self._spent_usd = load_prior_cash_spend_usd(all_paths)
+        self._ledger_fingerprint: tuple[tuple[str, int, int], ...] = ()
+        self._spent_usd = 0.0
+        self._refresh_spent_if_changed()
+
+    def _compute_ledger_fingerprint(self) -> tuple[tuple[str, int, int], ...]:
+        fp: list[tuple[str, int, int]] = []
+        seen: set[Path] = set()
+        for p in self._all_ledger_paths:
+            rp = p.resolve()
+            if rp in seen:
+                continue
+            seen.add(rp)
+            if p.exists():
+                st = p.stat()
+                fp.append((str(rp), st.st_size, st.st_mtime_ns))
+            else:
+                fp.append((str(rp), -1, -1))
+        return tuple(fp)
+
+    def _refresh_spent_if_changed(self) -> float:
+        fp = self._compute_ledger_fingerprint()
+        if fp != self._ledger_fingerprint:
+            self._spent_usd = load_prior_cash_spend_usd(self._all_ledger_paths)
+            self._ledger_fingerprint = fp
+        return self._spent_usd
+
+    def _read_shared_reservations(self) -> dict[str, float]:
+        if self._reservations_path is None or not self._reservations_path.exists():
+            return {}
+        try:
+            raw = json.loads(self._reservations_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        return {str(k): float(v) for k, v in raw.items()}
+
+    def _write_shared_reservations(self, shared: dict[str, float]) -> None:
+        if self._reservations_path is None:
+            return
+        if not shared:
+            self._reservations_path.unlink(missing_ok=True)
+            return
+        self._reservations_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self._reservations_path.with_suffix(
+            f"{self._reservations_path.suffix}.{os.getpid()}.tmp"
+        )
+        tmp.write_text(json.dumps(shared), encoding="utf-8")
+        os.replace(tmp, self._reservations_path)
 
     @property
     def spent_usd(self) -> float:
@@ -153,6 +207,24 @@ class AtomicBudgetLedger:
         if worst_case_usd < 0:
             raise ValueError("worst_case_usd cannot be negative")
         async with self._lock:
+            token = uuid4().hex
+            if self.ledger_path is not None:
+                with _exclusive_ledger_lock(self.ledger_path):
+                    spent = self._refresh_spent_if_changed()
+                    shared = self._read_shared_reservations()
+                    reserved_total = sum(shared.values())
+                    projected = spent + reserved_total + worst_case_usd
+                    if projected > self.hard_cap_usd + 1e-12:
+                        raise BudgetExceededError(
+                            f"Budget cap exceeded: spent=${spent:.4f} + "
+                            f"reserved=${reserved_total:.4f} + "
+                            f"requested=${worst_case_usd:.4f} > cap=${self.hard_cap_usd:.4f}"
+                        )
+                    shared[token] = worst_case_usd
+                    self._write_shared_reservations(shared)
+                    self._reservations[token] = worst_case_usd
+                    return token
+
             projected = self._spent_usd + self.reserved_inflight_usd + worst_case_usd
             if projected > self.hard_cap_usd + 1e-12:
                 raise BudgetExceededError(
@@ -160,7 +232,6 @@ class AtomicBudgetLedger:
                     f"reserved=${self.reserved_inflight_usd:.4f} + "
                     f"requested=${worst_case_usd:.4f} > cap=${self.hard_cap_usd:.4f}"
                 )
-            token = uuid4().hex
             self._reservations[token] = worst_case_usd
             return token
 
@@ -170,12 +241,22 @@ class AtomicBudgetLedger:
             if reservation_id not in self._reservations:
                 raise KeyError(f"Unknown budget reservation: {reservation_id}")
             del self._reservations[reservation_id]
-            self._spent_usd += max(0.0, float(actual_usd))
             if self.ledger_path is not None:
                 with _exclusive_ledger_lock(self.ledger_path):
+                    shared = self._read_shared_reservations()
+                    shared.pop(reservation_id, None)
+                    self._write_shared_reservations(shared)
                     append_jsonl(self.ledger_path, record)
+                    self._refresh_spent_if_changed()
+            else:
+                self._spent_usd += max(0.0, float(actual_usd))
 
     async def release(self, reservation_id: str) -> None:
         """Release an unused reservation after a failed/aborted call."""
         async with self._lock:
-            self._reservations.pop(reservation_id, None)
+            existed = self._reservations.pop(reservation_id, None) is not None
+            if existed and self.ledger_path is not None:
+                with _exclusive_ledger_lock(self.ledger_path):
+                    shared = self._read_shared_reservations()
+                    shared.pop(reservation_id, None)
+                    self._write_shared_reservations(shared)

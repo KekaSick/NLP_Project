@@ -61,7 +61,11 @@ def _modal_output_cluster(
             if res is None:
                 vec.append(None)
                 continue
-            if res.status == "pass" or res.normalized_output is not None:
+            if res.status == "pass" or (
+                res.status == "fail"
+                and res.normalized_output is not None
+                and res.exception_type in (None, "AssertionError", "WrongAnswer")
+            ):
                 has_valid_exec = True
                 vec.append(
                     res.normalized_output if res.normalized_output is not None else "__PASS__"

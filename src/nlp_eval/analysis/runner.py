@@ -13,6 +13,7 @@ from nlp_eval.analysis.metrics import (
     cluster_bootstrap_paired_diff,
     dual_denominator_accuracy,
     exact_mcnemar_test,
+    holm_bonferroni_adjust,
     repair_accuracy_at_budgets,
     subset_failure_decomposition,
 )
@@ -128,7 +129,7 @@ def run_analysis(
             "usd_per_solved_task": usd_per_solved,
             "tokens_per_solved_task": tok_per_solved,
             "cost_multiplier_vs_greedy": cost_mult,
-            "api_latency_ms": int(api_latency_ms),
+            "aggregate_api_latency_ms": int(api_latency_ms),
             "sandbox_duration_ms": int(sandbox_duration_ms),
         }
 
@@ -169,9 +170,12 @@ def run_analysis(
                 lat + cr.latency_ms,
             )
 
-    # Pre-aggregate sandbox execution time per (model_id, test_source) for computational cost
+    # Pre-aggregate sandbox execution time strictly for sampled pool candidates (not greedy N=1)
     sandbox_ms_by_ms: dict[tuple[str, str], int] = defaultdict(int)
     for mr in matrix_rows:
+        cand_m = cand_by_id.get(mr.candidate_id)
+        if cand_m is None or cand_m.decoding_mode != "sampled":
+            continue
         sandbox_ms_by_ms[(mr.model_id, mr.test_source)] += int(mr.result.duration_ms)
 
     def _sandbox_ms_for_regime(model_id: str, regime: str, scale: float) -> int:
@@ -249,6 +253,14 @@ def run_analysis(
     pareto_usd_pts: list[dict[str, Any]] = []
     scaling_points: list[dict[str, Any]] = []
 
+    # Plot the predeclared primary regime (`combined`), falling back to `self_generated` if absent
+    primary_plot_regime = (
+        "combined"
+        if any(reg == "combined" for (_, reg, pol, _) in grouped_dec if pol == "codet_sqrt")
+        else "self_generated"
+    )
+    primary_plot_tag = "CodeT combined" if primary_plot_regime == "combined" else "CodeT self"
+
     # Track per-task-instance scores per method for paired contrasts & matched-denominator repair
     method_inst_scores: dict[tuple[str, str, str, int], dict[str, float]] = {}
 
@@ -318,15 +330,20 @@ def run_analysis(
             else 0.0
         )
 
-        # Method-specific cost: N / pool_size of sampled gen + test_gen iff self_generated/combined
+        # Method-specific cost: N / pool_size of sampled gen; test_gen & sandbox apply only for N>1
         scale = min(1.0, budget_n / float(pool_size_ref))
+        uses_selection_tests = budget_n > 1
         m_usd, m_flops, m_tokens, m_api_ms = _method_cost_for_candidates(
             model_id,
             all_pool_cids_for_method,
             scale_factor=scale,
-            include_test_gen=(regime in ("self_generated", "combined")),
+            include_test_gen=(
+                uses_selection_tests and regime in ("self_generated", "combined")
+            ),
         )
-        m_sandbox_ms = _sandbox_ms_for_regime(model_id, regime, scale)
+        m_sandbox_ms = (
+            _sandbox_ms_for_regime(model_id, regime, scale) if uses_selection_tests else 0
+        )
 
         summary_rows.append(
             {
@@ -399,10 +416,10 @@ def run_analysis(
                 ),
             }
         )
-        if policy == "codet_sqrt" and regime == "self_generated":
+        if policy == "codet_sqrt" and regime == primary_plot_regime:
             scaling_points.append(
                 {
-                    "series": f"{model_id} [{m_arch}] (CodeT self)",
+                    "series": f"{model_id} [{m_arch}] ({primary_plot_tag})",
                     "arch": m_arch,
                     "x": budget_n,
                     "y": mean_acc,
@@ -410,7 +427,7 @@ def run_analysis(
             )
             pareto_usd_pts.append(
                 {
-                    "series": f"{model_id} [{m_arch}] (CodeT self)",
+                    "series": f"{model_id} [{m_arch}] ({primary_plot_tag})",
                     "arch": m_arch,
                     "x": m_usd,
                     "y": mean_acc,
@@ -419,7 +436,7 @@ def run_analysis(
             if m_flops is not None:
                 pareto_flops_pts.append(
                     {
-                        "series": f"{model_id} [{m_arch}] (CodeT self)",
+                        "series": f"{model_id} [{m_arch}] ({primary_plot_tag})",
                         "arch": m_arch,
                         "x": m_flops,
                         "y": mean_acc,
@@ -857,6 +874,48 @@ def run_analysis(
                     }
                 )
 
+    # Annotate confirmatory family (predeclared C1 & C2 for small_primary at max N, combined CodeT)
+    # and apply Holm-Bonferroni strictly within that confirmatory family.
+    primary_small_ids = {m.model_id for m in config.models if m.role == "small_primary"}
+    frontier_large_ids = {m.model_id for m in config.models if m.role == "large_frontier"}
+    c2_large_ids = (
+        frontier_large_ids
+        if frontier_large_ids
+        else {m.model_id for m in config.models if m.role == "large_same_family"}
+    )
+    max_n_primary: dict[str, int] = {}
+    for m_id, reg, pol, n_b in method_inst_scores:
+        if m_id in primary_small_ids and reg == primary_plot_regime and pol == "codet_sqrt":
+            max_n_primary[m_id] = max(max_n_primary.get(m_id, 0), n_b)
+
+    confirmatory_indices: list[int] = []
+    confirmatory_pvals: list[float] = []
+    for idx, row in enumerate(paired_contrast_rows):
+        lhs = str(row.get("lhs", ""))
+        rhs = str(row.get("rhs", ""))
+        cname = str(row.get("contrast", ""))
+        is_conf = False
+        for p_id, max_n_val in max_n_primary.items():
+            expected_lhs = f"{p_id}:{primary_plot_regime}:codet_sqrt:N={max_n_val}"
+            if lhs != expected_lhs:
+                continue
+            if cname == "small_at_n_minus_small_greedy" and rhs == f"{p_id}:greedy:N=1":
+                is_conf = True
+            elif cname == "small_at_n_minus_large_greedy" and any(
+                rhs == f"{l_id}:greedy:N=1" for l_id in c2_large_ids
+            ):
+                is_conf = True
+        row["analysis_tier"] = "confirmatory" if is_conf else "exploratory"
+        row["holm_adjusted_p"] = ""
+        if is_conf and isinstance(row.get("exact_mcnemar_p"), (int, float)):
+            confirmatory_indices.append(idx)
+            confirmatory_pvals.append(float(row["exact_mcnemar_p"]))
+
+    if confirmatory_pvals:
+        adj = holm_bonferroni_adjust(confirmatory_pvals)
+        for row_idx, adj_p in zip(confirmatory_indices, adj, strict=True):
+            paired_contrast_rows[row_idx]["holm_adjusted_p"] = round(adj_p, 6)
+
     # 5. Tier-1 error breakdown & Tier-2 blinded annotation packet FROM FROZEN DECISIONS (Fix #11)
     matrix_by_cand_source: dict[tuple[str, str], list[ExecutionMatrixRecord]] = defaultdict(list)
     for mr in matrix_rows:
@@ -871,9 +930,9 @@ def run_analysis(
         else:
             rows_r = matrix_by_cand_source.get((cid, regime), [])
         if not rows_r:
-            return None, f"{regime}: 0/0 tests"
+            return None, "0/0 selection tests"
         p_cnt = sum(1 for r in rows_r if r.result.status == "pass")
-        return p_cnt == len(rows_r), f"{regime}: {p_cnt}/{len(rows_r)} selection tests passed"
+        return p_cnt == len(rows_r), f"{p_cnt}/{len(rows_r)} selection tests passed"
 
     # Stratify Tier-1 errors by scope: greedy_n1 (before selection), selected_n16 (after), pool_all
     tier1_counts: Counter[tuple[str, str, str]] = Counter()
@@ -966,7 +1025,7 @@ def run_analysis(
                 "prompt": task.prompt if task else "",
                 "selected_code": cand_sel.sanitized_code,
                 "selection_summary": reg_summary,
-                "heldout_stderr": h_sel.result.stderr_tail[:500],
+                "heldout_stderr": h_sel.result.stderr_tail[-500:],
             }
         )
 
@@ -1012,11 +1071,11 @@ def run_analysis(
                 "repair_diff": rh["repair_diff"],
                 "gaming_flags": rh["gaming_flags"],
                 "selection_summary": (
-                    f"repair:{tr.selection_regime} turn {final_cp.turn} "
+                    f"repair turn {final_cp.turn} "
                     f"(selection_passed={final_cp.selection_passed}, "
                     f"pass_rate={rh['final_selection_pass_rate']:.2f})"
                 ),
-                "heldout_stderr": h_cp.result.stderr_tail[:500],
+                "heldout_stderr": h_cp.result.stderr_tail[-500:],
             }
         )
 

@@ -6,7 +6,7 @@
 #   Frontier (N=1):          gpt-6.1-sol (openai/flex, 12k native medium)
 # Status: LOCAL PREPARATION READY — PAID RUNS ON HOLD PENDING EXPLICIT USER APPROVAL.
 # Strictly excludes all 15 legacy pilot tasks AND all 24 disjoint dev-24 tasks.
-# Empirical expected Core-300 spend: ~$6.67 (~$7.50 global) | max-cap+20%+prior: ~$46.49 <= $50.00.
+# Empirical expected Core-300 spend: ~$5.63 (~$6.36 global) | max-cap+20%+prior: ~$46.82 <= $50.00.
 
 experiment_id: exp-core-300-2026
 seed: 2026

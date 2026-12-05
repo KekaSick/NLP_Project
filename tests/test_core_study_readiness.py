@@ -846,3 +846,172 @@ def test_selection_matrix_binds_solution_method_for_lcb_self_tests() -> None:
     assert ns["__nlp_eval_output__"] == 0
 
 
+def test_system_code_prompt_forbids_verbose_cot_comments() -> None:
+    from nlp_eval.generation.prompts import PROMPT_TEMPLATE_VERSION, build_code_messages
+
+    task = SelectionTaskView(
+        task_instance_id="humaneval_plus:HumanEval/99:default",
+        task_id="HumanEval/99",
+        benchmark="humaneval_plus",
+        variant="default",
+        prompt="def f(x): return x",
+        entry_point="f",
+        execution_mode="python_test",
+        visible_tests_count=0,
+        visible_parse_status="empty",
+    )
+    msgs = build_code_messages(task)
+    assert PROMPT_TEMPLATE_VERSION == "v1.1"
+    sys_msg = msgs[0]["content"].lower()
+    assert "do not include step-by-step reasoning" in sys_msg
+
+
+def test_extract_self_tests_preserves_helper_functions() -> None:
+    from nlp_eval.generation.extract import extract_and_validate_self_tests
+
+    task = SelectionTaskView(
+        task_instance_id="bigcodebench_hard:BigCodeBench/509:complete",
+        task_id="BigCodeBench/509",
+        benchmark="bigcodebench_hard",
+        variant="complete",
+        prompt="def task_func(a, b): ...",
+        entry_point="task_func",
+        execution_mode="python_test",
+        visible_tests_count=0,
+        visible_parse_status="empty",
+    )
+    raw = (
+        "```python\n"
+        "import tempfile\n"
+        "def create_test_csv(content):\n"
+        "    return content.strip()\n"
+        "def task_func(a, b):\n"
+        "    return 'redef'\n"
+        "assert task_func(create_test_csv('a'), create_test_csv('b')) is not None\n"
+        "def test_helper_usage():\n"
+        "    assert task_func(create_test_csv('x'), 'y') is not None\n"
+        "```"
+    )
+    fps: set[str] = set()
+    recs, discarded = extract_and_validate_self_tests(
+        raw, task=task, model_id="gemma", cache_key="e" * 64, existing_fingerprints=fps
+    )
+    assert len(recs) == 2
+    assert discarded >= 1  # target redefinition was rejected
+    for rec in recs:
+        assert "def create_test_csv" in rec.code_or_input
+        assert "def task_func" not in rec.code_or_input
+
+
+def test_budget_ledger_enforces_cross_instance_shared_reservations(tmp_path: Path) -> None:
+    import asyncio
+
+    from nlp_eval.gateways.budget import BudgetExceededError
+
+    ledger_path = tmp_path / "cost_ledger.jsonl"
+    ledger_a = AtomicBudgetLedger(hard_cap_usd=1.0, ledger_path=ledger_path)
+    ledger_b = AtomicBudgetLedger(hard_cap_usd=1.0, ledger_path=ledger_path)
+
+    async def _run() -> None:
+        tok_a = await ledger_a.reserve(0.75)
+        with pytest.raises(BudgetExceededError):
+            await ledger_b.reserve(0.75)
+        await ledger_a.release(tok_a)
+        tok_b = await ledger_b.reserve(0.75)
+        await ledger_b.release(tok_b)
+
+    asyncio.run(_run())
+
+
+def test_humaneval_harness_rejects_wrong_float_for_integer_canonical() -> None:
+    from nlp_eval.evaluation.heldout_eval import _humaneval_harness
+
+    # Exact case from HumanEval/151: [99999] -> 9999800001
+    harness = _humaneval_harness(
+        entry_point="double_the_difference",
+        starter_code="def double_the_difference(lst):\n",
+        canonical_solution="    return sum(i * i for i in lst if i > 0 and i % 2 != 0)\n",
+        inputs=[[[99999]]],
+        atol=0.0,
+    )
+    wrong_float_code = "def double_the_difference(lst):\n    return 9999800002.0\n"
+    ns_wrong: dict[str, Any] = {}
+    exec(compile(wrong_float_code, "cand.py", "exec"), ns_wrong)
+    with pytest.raises(AssertionError):
+        exec(compile(harness, "harness.py", "exec"), ns_wrong)
+
+    # Strict bool vs int check
+    harness_bool = _humaneval_harness(
+        entry_point="f",
+        starter_code="def f(x):\n",
+        canonical_solution="    return 1\n",
+        inputs=[[0]],
+        atol=0.0,
+    )
+    ns_bool: dict[str, Any] = {}
+    exec(compile("def f(x):\n    return True\n", "cand.py", "exec"), ns_bool)
+    with pytest.raises(AssertionError):
+        exec(compile(harness_bool, "harness.py", "exec"), ns_bool)
+
+    # Float canonical still allows tolerance
+    harness_flt = _humaneval_harness(
+        entry_point="g",
+        starter_code="def g(x):\n",
+        canonical_solution="    return 3.14159265\n",
+        inputs=[[0]],
+        atol=0.0,
+    )
+    ns_flt: dict[str, Any] = {}
+    exec(compile("def g(x):\n    return 3.14159260\n", "cand.py", "exec"), ns_flt)
+    exec(compile(harness_flt, "harness.py", "exec"), ns_flt)
+
+
+def test_mbr_exec_ignores_crashing_stdin_candidates_with_empty_output() -> None:
+    from nlp_eval.schemas import SandboxResult
+    from nlp_eval.selection.policies import select_with_policy
+
+    outcomes = {
+        ("c0", "t0"): SandboxResult(
+            status="fail",
+            exception_type="SyntaxError",
+            stderr_tail="SyntaxError",
+            normalized_output="",
+            duration_ms=5,
+            container_exit_code=0,
+        ),
+        ("c1", "t0"): SandboxResult(
+            status="fail",
+            exception_type="SyntaxError",
+            stderr_tail="SyntaxError",
+            normalized_output="",
+            duration_ms=5,
+            container_exit_code=0,
+        ),
+        ("c2", "t0"): SandboxResult(
+            status="pass",
+            exception_type=None,
+            stderr_tail="",
+            normalized_output="42",
+            duration_ms=5,
+            container_exit_code=0,
+        ),
+    }
+    res = select_with_policy("mbr_exec", ["c0", "c1", "c2"], ["t0"], outcomes)
+    assert res.selected_candidate_id == "c2"
+    assert res.fallback_reason == "none"
+
+
+def test_latex_table_escapes_special_characters(tmp_path: Path) -> None:
+    from nlp_eval.analysis.pareto import write_summary_tables
+
+    _, _, tex_path = write_summary_tables(
+        [{"col_a": "10% & $5 #1"}],
+        out_dir=tmp_path,
+        stem="esc",
+    )
+    tex = tex_path.read_text(encoding="utf-8")
+    assert r"col\_a" in tex
+    assert r"10\% \& \$5 \#1" in tex
+
+
+

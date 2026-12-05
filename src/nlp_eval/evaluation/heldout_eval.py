@@ -34,11 +34,14 @@ def _humaneval_harness(
     """Compare candidate against canonical solution with deep-copied mutable args & tolerance."""
     ref_source = starter_code + "\n" + canonical_solution
     eff_atol = max(float(atol), 1e-6)
+    use_float_tol = float(atol) > 0.0
     return (
         "import copy, math, time\n"
         "def _eq_tol(a, b):\n"
-        "    if isinstance(a, float) or isinstance(b, float):\n"
-        "        if isinstance(a, (int, float)) and isinstance(b, (int, float)):\n"
+        "    if isinstance(a, bool) or isinstance(b, bool):\n"
+        "        return type(a) is type(b) and a == b\n"
+        f"    if isinstance(b, float) or ({use_float_tol!r} and isinstance(b, int)):\n"
+        "        if isinstance(a, (int, float)):\n"
         f"            return math.isclose(float(a), float(b), rel_tol=1e-6, abs_tol={eff_atol!r})\n"
         "        return False\n"
         "    if type(a) is type(b) and isinstance(a, (list, tuple)):\n"

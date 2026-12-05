@@ -193,7 +193,8 @@ def _extract_assert_statements(
                     imports.append(node)
                     import_names.update(_stmt_defined_names(node))
                 elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                    # Never allow redefining target function; extract `def test_*()` bodies if valid
+                    # Never allow redefining target function; extract `def test_*()` bodies with
+                    # module-level imports/setup, and retain non-target helper defs as setup.
                     if node.name == entry_point or node.name == "Solution":
                         discarded += 1
                     elif isinstance(node, ast.FunctionDef) and node.name.startswith("test_"):
@@ -202,6 +203,7 @@ def _extract_assert_statements(
                             body_code = "\n".join(
                                 [
                                     *(ast.unparse(s) for s in imports),
+                                    *(ast.unparse(s) for s in setup_stmts),
                                     *(ast.unparse(s) for s in node.body),
                                 ]
                             )
@@ -209,7 +211,8 @@ def _extract_assert_statements(
                         else:
                             discarded += 1
                     else:
-                        discarded += 1
+                        setup_stmts.append(node)
+                        setup_names.add(node.name)
                 elif isinstance(node, ast.Assert):
                     if not _emit_if_resolvable(
                         node, imports, setup_stmts, setup_names, import_names

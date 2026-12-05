@@ -164,11 +164,14 @@ Local engineering and fixture tests below require **$0 API spend** and no extra 
 - [x] **5. Local fixture E2E & zero-leakage verification (`$0` API spend)**:
   - Pass static + runtime `ADR-0002` isolation tests confirming zero held-out access in `selection/` and `datasets/selection.py`.
   - Pass full CLI dry-run on local fixtures verifying cached `N ∈ {1, 2, 4, 8, 16}` offline curves, exact McNemar + 95% CI output on `1`-variant independent tasks, pilot exclusion enforcement, and blinded `48–60` case Tier-2 packet export.
-  - Verified on `2026-12-05`: `77/77` `pytest` tests + `ruff check` passed; `dev-24` (`24` tasks) and `Core-300` (`300` tasks) manifests materialized locally from `data_cache/` with `pilot ∩ dev-24 ∩ Core-300 = ∅` and zero prompt token-cap violations.
-- [x] **6. `dev-24` paid preflight gate** *(completed `2026-12-05` — actual spend **`$0.1497`** cash)*:
-  - Executed `dev-24` disjoint tasks (`runs/exp-dev-24-2026/`): **`0/840` `infra_error`**, **`0/24` (`0.0%`)** `gpt-6.1-sol` truncation at `12k` cap (max `4,148` total / `3,106` reasoning tokens), **`0` retries** across all `939` API calls, and **`+0.21%`** `gateway_reported_usd` vs. `snapshot_usd` discrepancy (`<= 5%` gate passed).
-  - Empirical `Core-300` cash extrapolation: **`~$1.87`** incremental (**`~$2.27`** global incl. pilot + `dev-24` + `Core-300`), well below the `$30.00` target ceiling.
-  - Final `Core-300` manifest (`runs/exp-core-300-2026/datasets.lock.json`) materialized disjointly; **paid `Core-300` launch remains ON HOLD pending explicit user approval** (plus two `$0` throughput/storage optimizations discovered on `dev-24`: `N ∈ {1,2,4,8,16}` compact `select` output and `--max-concurrency 24`).
+  - Verified on `2026-12-05` (commits `3046591` & `8c43a27`): **`87/87`** `pytest` tests + `ruff check src tests` passed; `dev-24` (`24` tasks) and `Core-300` (`300` tasks, `60 HE+ / 120 BCB-Hard Complete / 120 LCB 40E-40M-40H`) manifests materialized locally from `data_cache/` with `pilot ∩ dev-24 ∩ Core-300 = ∅`, `0` empty held-out suites, and **`74/74`** required BigCodeBench libraries verified inside pinned `bigcodebench/bigcodebench-evaluate@sha256:a3cd34ec...`.
+- [x] **6. `dev-24` paid preflight gate — full Variant A lineup** *(completed `2026-12-05` — actual spend **`$0.4501`** cash across all 5 models)*:
+  - Executed `dev-24` disjoint tasks (`runs/exp-dev-24-2026/`): **`1,656` candidates** (`4×17×24 + 24`), **`0/1,656` `infra_error`** (`891 pass / 698 fail / 67 timeout`), **`0` API retries**, **`max_reas = 0`** on all 4 open models, and **`0/24` (`0.0%`)** `gpt-6.1-sol` truncations at `12k` cap (max `4,148` total / `3,106` reasoning tokens).
+  - Empirical `Core-300` cash extrapolation for all 5 Variant A models: **`~$5.63`** incremental (**`~$6.36`** global incl. `$0.731` prior cash spend across legacy pilot + `dev-24`), well below the `$30.00` target; mathematical max-cap+20%+prior ceiling = **`$46.82 <= $50.00`**.
+- [x] **7. Final comprehensive pipeline audit (`scientific-critical-thinking` + GPT-6.1 Sol advisory sanity check)** *(completed `2026-12-05`, commits `3046591` & `8c43a27`)*:
+  - Fixed BigCodeBench doctest parser (`selection.py`), stateful + helper-function self-test extractor (`extract.py`), `Solution()` method binding + multi-statement MBR instrumentation (`matrix.py`), seeded HumanEval+ sampling & `60/120/120` anti-ceiling rebalance (`prepare.py`, `exp_core_300.yaml`).
+  - Fixed prompt `v1.1` (`prompts.py`) forbidding verbose CoT inside code comments/docstrings (`92.8%` of `dev-24` `2048`-token truncations were smuggled comment-CoT), cross-process budget reservation persistence (`budget.py` `.reservations.json`), strict HumanEval+ int/bool/float comparator (`heldout_eval.py`), MBR-EXEC crash exclusion (`docker_runner.py`, `policies.py`), primary `combined` plotting + confirmatory `C1`/`C2` Holm-Bonferroni (`analysis_tier`, `holm_adjusted_p`) + sampled-only `sandbox_duration_ms` & `aggregate_api_latency_ms` + Tier-2 blinding & `stderr_tail[-500:]` (`analysis/runner.py`), and full LaTeX escaping (`pareto.py`).
+  - Final verdict: **GO** for serial `Core-300` launch once the user explicitly authorizes paid execution.
 
 ---
 
@@ -178,12 +181,46 @@ Local engineering and fixture tests below require **$0 API spend** and no extra 
 2. **2×2 Iso-FLOPs 2026 Open-Weight Lineup (RESOLVED — Variant A, all `N=1+16` + 2 self-tests)**:
    - **Tier 1 (`~10–12B` active)**: **`qwen/qwen3.5-9b`** (`small_primary`, Dense `9.65B/7.17B`, `deepinfra/bf16/flex`) vs. **`nvidia/nemotron-3.5-super-vl`** (`small_secondary`, MoE `120B/12B`, `darkbloom/nvfp4`).
    - **Tier 2 (`~21–31B` active)**: **`google/gemma-4-31b-it`** (`small_secondary`, Dense `31.3B/29.9B`, `coreweave/fp4`) vs. **`tencent/hy3`** (`small_secondary`, MoE `295B/21B`, `tencent/fp8`, `supports_top_p: false`).
-   - Empirical expected `Core-300` cash across all 5 models: **`~$6.67`** (`~$7.50` global incl. prior spend); mathematical max-cap+20%+prior **`$46.49 <= $50.00`**.
-3. **Confirmatory contrasts (RESOLVED)**: **`m = 2`** on `small_primary` (`C1`: `qwen3.5-9b@16 vs. qwen3.5-9b@1 Greedy`; `C2`: `qwen3.5-9b@16 vs. gpt-6.1-sol@1`, Holm `α_worst = 0.025`, `80.69%–95.10%` exact McNemar power at `10 pp` for `q = .30/.20`). The remaining 3 open models and 2×2 Dense-vs-MoE comparisons are reported as exploratory with exact counts and 95% CIs.
+   - Empirical expected `Core-300` cash across all 5 models: **`~$5.63`** (`~$6.36` global incl. `$0.731` prior spend); mathematical max-cap+20%+prior **`$46.82 <= $50.00`**.
+3. **Confirmatory contrasts (RESOLVED)**: **`m = 2`** on `small_primary` (`C1`: `qwen3.5-9b@16 vs. qwen3.5-9b@1 Greedy`; `C2`: `qwen3.5-9b@16 vs. gpt-6.1-sol@1`, both under primary regime `combined` + `codet_sqrt`, Holm `α_worst = 0.025`, `80.69%–95.10%` exact McNemar power at `10 pp` for `q = .30/.20`). Exported with `analysis_tier=confirmatory` and `holm_adjusted_p` in `paired_contrasts.csv`; all other contrasts are tagged `exploratory`.
 4. **`BigCodeBench-Hard` single prompt variant & split balance (RESOLVED)**: **`Complete`** (`120` confirmatory + `8` dev tasks), paired with `60` `HumanEval+` and `120` `LiveCodeBench` (`40E/40M/40H`) = `300` independent clusters (anti-ceiling rebalance per `scientific-critical-thinking` audit; Kassis et al., 2026, *Scientific Agent Skills*, `arXiv:2609.00065`).
 5. **Explicit methodological scope boundaries (from `scientific-critical-thinking` audit)**:
-   - `C2` (`qwen3.5-9b@16` non-thinking vs. `gpt-6.1-sol@1` native `medium` reasoning) evaluates external test-time compute against a realistic native-reasoning frontier baseline (not a pure parameter-count ablation).
+   - `C2` (`qwen3.5-9b@16` non-thinking under `2,048`-token cap vs. `gpt-6.1-sol@1` native `medium` reasoning under `12k` cap) evaluates external test-time compute against a realistic native-reasoning frontier baseline (not a pure parameter-count ablation).
    - Active FLOPs (`2 · N_active · tokens`) is an approximate theoretical axis unadjusted for quantization (`bf16` / `fp8` / `fp4` / `nvfp4`), which is logged alongside every model in all tables.
-   - `pareto_cost.csv` reports USD, FLOPs, tokens, API latency, local sandbox execution time, `usd_per_task`, `usd_per_solved_task`, and `cost_multiplier_vs_greedy`, summing all retried charges per `cache_key`; `tier1_errors.csv` stratifies by `scope ∈ {greedy_n1, selected_n16, pool_all}`; `paired_contrasts.csv` reports both `CodeT@16 - Greedy@1` and `CodeT@16 - Sampled@1` (isolating temperature from selection).
-6. **Remaining human gates (ON HOLD)**:
-   - Explicit go-ahead to launch paid **`Core-300`** (`~$5.63` empirical expected).
+   - `pareto_cost.csv` reports USD, FLOPs, tokens, `aggregate_api_latency_ms` (sum of request latencies, not wall-clock), sampled-only `sandbox_duration_ms`, `usd_per_task`, `usd_per_solved_task`, and `cost_multiplier_vs_greedy`, summing all retried charges per `cache_key`; `tier1_errors.csv` stratifies by `scope ∈ {greedy_n1, selected_n16, pool_all}`; `paired_contrasts.csv` reports both `CodeT@16 - Greedy@1` and `CodeT@16 - Sampled@1` (isolating temperature from selection).
+6. **Remaining human gate (ON HOLD)**:
+   - Explicit user authorization to launch paid **`Core-300`** (`~$5.63` empirical expected, `$50.00` global hard cap).
+
+---
+
+## 7. Handoff & Exact `Core-300` Launch Runbook (After Explicit User Authorization)
+
+> Note: `runs/` and `data_cache/` are gitignored. On the primary workstation, `runs/exp-core-300-2026/` is already prepared (`selection_tasks.jsonl`, `heldout_tasks.jsonl`, `datasets.lock.json`, `containers.lock.json`). On a fresh checkout, run `prepare` first (ensure `runs/exp-dev-24-2026/selection_tasks.jsonl` is present for disjoint exclusion, or pass the locked manifest).
+
+Run paid CLI stages **serially** (one CLI process at a time, with `OPENROUTER_API_KEY` set and Docker Desktop running):
+
+```powershell
+# 0. Only if runs/exp-core-300-2026/selection_tasks.jsonl does not yet exist:
+.\.venv\Scripts\nlp-eval.exe prepare --config configs/exp_core_300.yaml
+
+# 1. Live preflight gate (verifies 5/5 endpoints, pricing, reasoning=0 on small models, budget ceiling <= $50):
+.\.venv\Scripts\nlp-eval.exe preflight --config configs/exp_core_300.yaml
+
+# 2. Paid candidate generation (4 open models x 17 + gpt-6.1-sol x 1 = 20,700 candidates):
+.\.venv\Scripts\nlp-eval.exe generate --config configs/exp_core_300.yaml --max-concurrency 20
+
+# 3. Paid self-test generation (4 open models x 2 calls x 300 = 2,400 calls):
+.\.venv\Scripts\nlp-eval.exe generate-tests --config configs/exp_core_300.yaml --max-concurrency 20
+
+# 4. Local Docker selection matrix ($0, requires Docker Desktop running):
+.\.venv\Scripts\nlp-eval.exe run-matrix --config configs/exp_core_300.yaml
+
+# 5. Offline selection decisions ($0):
+.\.venv\Scripts\nlp-eval.exe select --config configs/exp_core_300.yaml --budgets 1,2,4,8,16 --subsamples 200
+
+# 6. Post-hoc isolated Docker held-out evaluation ($0, strictly after step 5):
+.\.venv\Scripts\nlp-eval.exe evaluate-heldout --config configs/exp_core_300.yaml
+
+# 7. Paper tables, Holm-adjusted contrasts, Pareto/scaling plots, and blinded Tier-2 packet ($0):
+.\.venv\Scripts\nlp-eval.exe analyze --config configs/exp_core_300.yaml --tier2-count 60
+```

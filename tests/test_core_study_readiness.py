@@ -721,3 +721,128 @@ def test_cli_exposes_concurrency_and_compact_select_options() -> None:
     assert "--budgets" in sel_help.output
     assert "--subsamples" in sel_help.output
 
+
+def test_parse_doctest_visible_tests_handles_comments_setup_and_rejects_print() -> None:
+    from nlp_eval.datasets.selection import parse_doctest_visible_tests
+
+    prompt = (
+        "import os\n"
+        "def task_func(x):\n"
+        '    """Example docstring.\n\n'
+        "    >>> pub_key, path = task_func('hi')\n"
+        "    >>> isinstance(pub_key, int)  # check key type\n"
+        "    True\n"
+        "    >>> print(path)\n"
+        "    'hi'  # printed text\n"
+        "    >>> missing_var == 1\n"
+        "    True\n"
+        '    """\n'
+    )
+    tests, status = parse_doctest_visible_tests(prompt, "bigcodebench_hard:BigCodeBench/1:complete")
+    assert status == "partial"
+    assert len(tests) == 1
+    code = tests[0].code_or_input
+    # Setup line is preserved, inline comment is stripped, print() and undefined vars are rejected
+    assert "pub_key, path = task_func('hi')" in code
+    assert "# check key type" not in code
+    assert "print(" not in code
+    assert "missing_var" not in code
+    # Must compile cleanly as valid Python
+    compile(code, "doctest_check.py", "exec")
+
+
+def test_extract_self_tests_preserves_bigcodebench_setup_and_rejects_undef_names() -> None:
+    from nlp_eval.generation.extract import extract_and_validate_self_tests
+
+    task = SelectionTaskView(
+        task_instance_id="bigcodebench_hard:BigCodeBench/509:complete",
+        task_id="BigCodeBench/509",
+        benchmark="bigcodebench_hard",
+        variant="complete",
+        prompt="def task_func(a, b): ...",
+        entry_point="task_func",
+        execution_mode="python_test",
+        visible_tests_count=0,
+        visible_parse_status="empty",
+    )
+    raw = (
+        "```python\n"
+        "import pandas as pd\n"
+        "df1 = task_func('a', 'b')\n"
+        "assert len(df1) == 3\n"
+        "assert undefined_var == 5\n"
+        "assert task_func('x', 'y') is not None\n"
+        "```"
+    )
+    fps: set[str] = set()
+    recs, discarded = extract_and_validate_self_tests(
+        raw, task=task, model_id="gemma", cache_key="b" * 64, existing_fingerprints=fps
+    )
+    assert len(recs) == 2
+    assert discarded >= 1
+    # First test preserves import + df1 setup; second pure test stays lean
+    assert "import pandas as pd" in recs[0].code_or_input
+    assert "df1 = task_func('a', 'b')" in recs[0].code_or_input
+    assert "assert len(df1) == 3" in recs[0].code_or_input
+    assert "import pandas" not in recs[1].code_or_input
+    assert "undefined_var" not in "\n".join(r.code_or_input for r in recs)
+
+
+def test_selection_matrix_binds_solution_method_for_lcb_self_tests() -> None:
+    from nlp_eval.schemas import SelectionTestRecord
+    from nlp_eval.selection.matrix import build_selection_sandbox_request
+
+    cfg = load_experiment_config(Path("configs/exp_dev_24.yaml"))
+    task = SelectionTaskView(
+        task_instance_id="livecodebench:3773:default",
+        task_id="3773",
+        benchmark="livecodebench",
+        variant="default",
+        prompt="Solve minimumPairRemoval.",
+        entry_point="minimumPairRemoval",
+        starter_code="class Solution:\n    def minimumPairRemoval(self, nums):\n",
+        execution_mode="python_test",
+        visible_tests_count=0,
+        visible_parse_status="empty",
+    )
+    cand = CandidateRecord(
+        candidate_id="m::livecodebench:3773:default::sampled::0",
+        task_instance_id=task.task_instance_id,
+        task_id=task.task_id,
+        benchmark="livecodebench",
+        variant="default",
+        model_id="m",
+        stage="code_gen",
+        decoding_mode="sampled",
+        sample_idx=0,
+        cache_key="c" * 64,
+        raw_response="class Solution:\n    def minimumPairRemoval(self, nums): return 0",
+        extracted_code="class Solution:\n    def minimumPairRemoval(self, nums): return 0",
+        extraction_status="fenced",
+        sanitized_code="class Solution:\n    def minimumPairRemoval(self, nums): return 0",
+        sanitizer_applied=False,
+        created_at_utc=datetime.now(UTC),
+    )
+    test = SelectionTestRecord(
+        test_id="livecodebench:3773:default:self:m:0",
+        task_instance_id=task.task_instance_id,
+        source="self_generated",
+        model_id="m",
+        test_kind="assert",
+        code_or_input="assert minimumPairRemoval([1, 2, 2]) == 0",
+        expected_output=None,
+        ast_valid=True,
+        parse_status="ok",
+        cache_key="d" * 64,
+    )
+    req = build_selection_sandbox_request(
+        cand, test, task, image_ref="python@sha256:" + "0" * 64, config=cfg
+    )
+    assert "getattr(Solution(), 'minimumPairRemoval')" in req.test_code
+    # Execute in-memory namespace to prove zero NameError!
+    ns: dict[str, Any] = {}
+    exec(compile(cand.sanitized_code, "cand.py", "exec"), ns)
+    exec(compile(req.test_code, "test.py", "exec"), ns)
+    assert ns["__nlp_eval_output__"] == 0
+
+

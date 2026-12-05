@@ -5,6 +5,7 @@ access final evaluation suites or upstream combined evaluation helpers.
 """
 
 import ast
+import builtins
 import doctest
 import hashlib
 import json
@@ -91,54 +92,176 @@ def _extract_docstring_bodies(prompt: str) -> list[str]:
     return matches if matches else [prompt]
 
 
+_BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
+
+
+def _prompt_defined_names(prompt: str) -> set[str]:
+    """Collect function/class/import names declared in the prompt starter code."""
+    names: set[str] = set()
+    try:
+        tree = ast.parse(prompt)
+    except SyntaxError:
+        for match in re.finditer(r"^\s*(?:def|class)\s+([A-Za-z_]\w*)", prompt, re.MULTILINE):
+            names.add(match.group(1))
+        for match in re.finditer(
+            r"^\s*(?:from\s+\S+\s+)?import\s+(.+)$", prompt, re.MULTILINE
+        ):
+            for part in match.group(1).split(","):
+                alias = part.strip().split(" as ")[-1].strip().split(".")[0]
+                if alias:
+                    names.add(alias)
+        return names
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                names.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name != "*":
+                    names.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                for sub in ast.walk(target):
+                    if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
+                        names.add(sub.id)
+    return names
+
+
+def _assigned_names(stmt: ast.AST) -> set[str]:
+    defined: set[str] = set()
+    for node in ast.walk(stmt):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            defined.add(node.id)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                defined.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name != "*":
+                    defined.add(alias.asname or alias.name)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            defined.add(node.name)
+    return defined
+
+
+def _loaded_names(node: ast.AST) -> set[str]:
+    """Return free variable names loaded by an AST expression (excluding comprehension locals)."""
+    loaded: set[str] = set()
+    local_bound: set[str] = set()
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.comprehension):
+            for t in ast.walk(sub.target):
+                if isinstance(t, ast.Name):
+                    local_bound.add(t.id)
+        elif isinstance(sub, ast.Lambda):
+            for arg in sub.args.args + sub.args.posonlyargs + sub.args.kwonlyargs:
+                local_bound.add(arg.arg)
+            if sub.args.vararg:
+                local_bound.add(sub.args.vararg.arg)
+            if sub.args.kwarg:
+                local_bound.add(sub.args.kwarg.arg)
+        elif isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load):
+            loaded.add(sub.id)
+    return loaded - local_bound
+
+
 def parse_doctest_visible_tests(
     prompt: str,
     task_instance_id: str,
 ) -> tuple[list[SelectionTestRecord], Literal["ok", "partial", "empty", "non_executable"]]:
-    """Extract executable `>>>` doctests from a prompt without ever touching final-eval tests."""
+    """Extract executable `>>>` doctests cleanly without inline-comment or NameError bugs."""
     parser = doctest.DocTestParser()
-    examples: list[doctest.Example] = []
-    for body in _extract_docstring_bodies(prompt):
-        examples.extend(parser.get_examples(body))
-    if not examples:
-        return [], "empty"
-
+    bodies = _extract_docstring_bodies(prompt)
+    prompt_names = _prompt_defined_names(prompt)
     records: list[SelectionTestRecord] = []
     skipped = 0
-    for idx, ex in enumerate(examples):
-        src = ex.source.strip()
-        want = ex.want.strip()
-        if not src or not want:
-            skipped += 1
-            continue
-        if any(hint in want for hint in _NON_EXECUTABLE_DOCTEST_HINTS):
-            skipped += 1
-            continue
-        # Only turn single-expression doctests with literal/parseable expected values into asserts
-        try:
-            src_ast = ast.parse(src, mode="eval")
-            want_ast = ast.parse(want, mode="eval")
-            _ = (src_ast, want_ast)
-        except SyntaxError:
-            skipped += 1
-            continue
+    total_examples = 0
 
-        assert_code = f"__nlp_eval_output__ = ({src})\nassert __nlp_eval_output__ == ({want})"
-        records.append(
-            SelectionTestRecord(
-                test_id=f"{task_instance_id}:visible:{idx}",
-                task_instance_id=task_instance_id,
-                source="native_visible",
-                model_id=None,
-                test_kind="doctest",
-                code_or_input=assert_code,
-                expected_output=want,
-                ast_valid=True,
-                parse_status="ok",
-                cache_key=None,
+    for body in bodies:
+        examples = parser.get_examples(body)
+        total_examples += len(examples)
+        setup_stmts: list[str] = []
+        setup_defined: set[str] = set()
+        for ex in examples:
+            src = ex.source.strip()
+            want = ex.want.strip()
+            if not src:
+                skipped += 1
+                continue
+
+            # Doctest setup lines have no expected output (e.g., `>>> a, b = task_func(...)`).
+            if not want:
+                try:
+                    stmt_mod = ast.parse(src, mode="exec")
+                except SyntaxError:
+                    skipped += 1
+                    continue
+                if not stmt_mod.body or any(
+                    isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                    for n in stmt_mod.body
+                ):
+                    skipped += 1
+                    continue
+                setup_stmts.append(ast.unparse(stmt_mod))
+                setup_defined.update(_assigned_names(stmt_mod))
+                continue
+
+            if any(hint in want for hint in _NON_EXECUTABLE_DOCTEST_HINTS):
+                skipped += 1
+                continue
+
+            try:
+                src_ast = ast.parse(src, mode="eval")
+                want_ast = ast.parse(want, mode="eval")
+            except SyntaxError:
+                skipped += 1
+                continue
+
+            # Reject print(...) doctests: print() evaluates to None, never matching printed stdout.
+            if (
+                isinstance(src_ast.body, ast.Call)
+                and isinstance(src_ast.body.func, ast.Name)
+                and src_ast.body.func.id == "print"
+            ):
+                skipped += 1
+                continue
+
+            needed = _loaded_names(src_ast) | _loaded_names(want_ast)
+            known = _BUILTIN_NAMES | prompt_names | setup_defined
+            if needed - known:
+                skipped += 1
+                continue
+
+            clean_src = ast.unparse(src_ast)
+            clean_want = ast.unparse(want_ast)
+            eval_block = (
+                f"__nlp_eval_output__ = ({clean_src})\n"
+                f"assert __nlp_eval_output__ == ({clean_want})"
             )
-        )
+            if setup_stmts and (needed & setup_defined):
+                assert_code = "\n".join(setup_stmts) + "\n" + eval_block
+            else:
+                assert_code = eval_block
 
+            records.append(
+                SelectionTestRecord(
+                    test_id=f"{task_instance_id}:visible:{len(records)}",
+                    task_instance_id=task_instance_id,
+                    source="native_visible",
+                    model_id=None,
+                    test_kind="doctest",
+                    code_or_input=assert_code,
+                    expected_output=clean_want,
+                    ast_valid=True,
+                    parse_status="ok",
+                    cache_key=None,
+                )
+            )
+
+    if total_examples == 0:
+        return [], "empty"
     if not records:
         return [], "non_executable"
     if skipped > 0:

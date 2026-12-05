@@ -95,22 +95,41 @@ def run_analysis(
 
     arch_by_model: dict[str, str] = {m.model_id: m.architecture_type for m in config.models}
     billing_by_model: dict[str, str] = {m.model_id: m.billing_mode for m in config.models}
+    quant_by_model: dict[str, str] = {
+        m.model_id: (m.quantization_pin or "unknown") for m in config.models
+    }
 
     def _cost_efficiency_cols(
         model_id: str,
         method_usd: float,
         method_tokens: int,
         solved_count: float,
+        *,
+        task_count: int = 0,
+        api_latency_ms: int = 0,
+        sandbox_duration_ms: int = 0,
+        greedy_usd: float | None = None,
     ) -> dict[str, Any]:
         bmode = billing_by_model.get(model_id, "per_token")
         cash_usd = 0.0 if bmode == "subscription_quota" else method_usd
         usd_per_solved = round(method_usd / solved_count, 6) if solved_count > 1e-9 else ""
         tok_per_solved = round(method_tokens / solved_count, 2) if solved_count > 1e-9 else ""
+        usd_per_task = round(method_usd / task_count, 6) if task_count > 0 else ""
+        cost_mult = (
+            round(method_usd / greedy_usd, 3)
+            if greedy_usd is not None and greedy_usd > 1e-12
+            else ""
+        )
         return {
+            "quantization": quant_by_model.get(model_id, "unknown"),
             "billing_mode": bmode,
             "cash_usd": round(cash_usd, 6),
+            "usd_per_task": usd_per_task,
             "usd_per_solved_task": usd_per_solved,
             "tokens_per_solved_task": tok_per_solved,
+            "cost_multiplier_vs_greedy": cost_mult,
+            "api_latency_ms": int(api_latency_ms),
+            "sandbox_duration_ms": int(sandbox_duration_ms),
         }
 
     cand_by_id = {c.candidate_id: c for c in candidates}
@@ -131,20 +150,38 @@ def run_analysis(
         cp_id: h.passed for cp_id, h in held_cp_by_id.items() if cp_id not in infra_cp_ids
     }
 
-    # Index costs by cache_key and by (model_id, stage/tag) for exact method-level Pareto costing
-    cost_by_cache_key: dict[str, CostRecord] = {cr.cache_key: cr for cr in costs}
-    test_gen_cost_by_model: dict[str, tuple[float, float, bool, int]] = defaultdict(
-        lambda: (0.0, 0.0, False, 0)
+    # Index ALL costs per cache_key (preserving retried/ambiguous charges!) and latency
+    costs_by_cache_key: dict[str, list[CostRecord]] = defaultdict(list)
+    for cr in costs:
+        costs_by_cache_key[cr.cache_key].append(cr)
+
+    test_gen_cost_by_model: dict[str, tuple[float, float, bool, int, int]] = defaultdict(
+        lambda: (0.0, 0.0, False, 0, 0)
     )
     for cr in costs:
         if cr.stage == "test_gen":
-            u, fl, has_fl, tok = test_gen_cost_by_model[cr.model_id]
+            u, fl, has_fl, tok, lat = test_gen_cost_by_model[cr.model_id]
             test_gen_cost_by_model[cr.model_id] = (
                 u + _cost_usd(cr),
                 fl + (cr.estimated_flops or 0.0),
                 has_fl or (cr.estimated_flops is not None),
                 tok + cr.prompt_tokens + cr.completion_tokens,
+                lat + cr.latency_ms,
             )
+
+    # Pre-aggregate sandbox execution time per (model_id, test_source) for computational cost
+    sandbox_ms_by_ms: dict[tuple[str, str], int] = defaultdict(int)
+    for mr in matrix_rows:
+        sandbox_ms_by_ms[(mr.model_id, mr.test_source)] += int(mr.result.duration_ms)
+
+    def _sandbox_ms_for_regime(model_id: str, regime: str, scale: float) -> int:
+        if regime == "combined":
+            raw_ms = sandbox_ms_by_ms.get((model_id, "native_visible"), 0) + sandbox_ms_by_ms.get(
+                (model_id, "self_generated"), 0
+            )
+        else:
+            raw_ms = sandbox_ms_by_ms.get((model_id, regime), 0)
+        return int(round(raw_ms * scale))
 
     # Sampled pools per (model_id, task_instance_id)
     pools: dict[tuple[str, str], list[str]] = defaultdict(list)
@@ -152,38 +189,53 @@ def run_analysis(
         if c.stage == "code_gen" and c.decoding_mode == "sampled":
             pools[(c.model_id, c.task_instance_id)].append(c.candidate_id)
 
-    # Helper to compute exact USD & FLOPs for a set of candidate_ids (+ optional self-test cost)
+    # Helper to compute exact USD, FLOPs, tokens, and API latency (+ optional self-test cost)
     def _method_cost_for_candidates(
         model_id: str,
         cids: list[str],
         *,
         scale_factor: float = 1.0,
         include_test_gen: bool = False,
-    ) -> tuple[float, float | None, int]:
+    ) -> tuple[float, float | None, int, int]:
         usd = 0.0
         flops = 0.0
         has_flops = False
         tokens = 0
+        latency_ms = 0
         for cid in cids:
             cand = cand_by_id.get(cid)
             if cand is None:
                 continue
-            cr = cost_by_cache_key.get(cand.cache_key)
-            if cr is None:
-                continue
-            usd += _cost_usd(cr) * scale_factor
-            tokens += int((cr.prompt_tokens + cr.completion_tokens) * scale_factor)
-            if cr.estimated_flops is not None:
-                flops += cr.estimated_flops * scale_factor
-                has_flops = True
+            for cr in costs_by_cache_key.get(cand.cache_key, []):
+                usd += _cost_usd(cr) * scale_factor
+                tokens += int((cr.prompt_tokens + cr.completion_tokens) * scale_factor)
+                latency_ms += int(round(cr.latency_ms * scale_factor))
+                if cr.estimated_flops is not None:
+                    flops += cr.estimated_flops * scale_factor
+                    has_flops = True
         if include_test_gen:
-            tu, tfl, thf, ttok = test_gen_cost_by_model[model_id]
+            tu, tfl, thf, ttok, tlat = test_gen_cost_by_model[model_id]
             usd += tu
             tokens += ttok
+            latency_ms += tlat
             if thf:
                 flops += tfl
                 has_flops = True
-        return usd, (flops if has_flops else None), tokens
+        return usd, (flops if has_flops else None), tokens, latency_ms
+
+    # Precompute greedy N=1 USD per model so Pareto rows can report cost_multiplier_vs_greedy
+    greedy_usd_by_model: dict[str, float] = {}
+    for m_id in sorted({c.model_id for c in candidates}):
+        g_cids = [
+            c.candidate_id
+            for c in candidates
+            if c.model_id == m_id
+            and c.decoding_mode == "greedy"
+            and c.candidate_id not in infra_cand_ids
+        ]
+        if g_cids:
+            g_usd, _, _, _ = _method_cost_for_candidates(m_id, g_cids, include_test_gen=False)
+            greedy_usd_by_model[m_id] = g_usd
 
     # 1. Summarize offline Selection Policies across (model, regime, policy, budget_n)
     grouped_dec: dict[tuple[str, str, str, int], list[SelectionDecisionRecord]] = defaultdict(list)
@@ -268,16 +320,18 @@ def run_analysis(
 
         # Method-specific cost: N / pool_size of sampled gen + test_gen iff self_generated/combined
         scale = min(1.0, budget_n / float(pool_size_ref))
-        m_usd, m_flops, m_tokens = _method_cost_for_candidates(
+        m_usd, m_flops, m_tokens, m_api_ms = _method_cost_for_candidates(
             model_id,
             all_pool_cids_for_method,
             scale_factor=scale,
             include_test_gen=(regime in ("self_generated", "combined")),
         )
+        m_sandbox_ms = _sandbox_ms_for_regime(model_id, regime, scale)
 
         summary_rows.append(
             {
                 "model_id": model_id,
+                "quantization": quant_by_model.get(model_id, "unknown"),
                 "regime": regime,
                 "policy": policy,
                 "budget_n": budget_n,
@@ -333,7 +387,16 @@ def run_analysis(
                 "method_usd": round(m_usd, 6),
                 "method_flops": round(m_flops, 2) if m_flops is not None else "",
                 "method_tokens": m_tokens,
-                **_cost_efficiency_cols(model_id, m_usd, m_tokens, solved_est),
+                **_cost_efficiency_cols(
+                    model_id,
+                    m_usd,
+                    m_tokens,
+                    solved_est,
+                    task_count=len(inst_score_map),
+                    api_latency_ms=m_api_ms,
+                    sandbox_duration_ms=m_sandbox_ms,
+                    greedy_usd=greedy_usd_by_model.get(model_id),
+                ),
             }
         )
         if policy == "codet_sqrt" and regime == "self_generated":
@@ -386,12 +449,13 @@ def run_analysis(
         single_inst_scores[(m_id, mode)] = s_map
 
         mean_acc, ci_lo, ci_hi = cluster_bootstrap_ci(by_tid, b_tasks=b_tasks, seed=config.seed)
-        s_usd, s_flops, s_tokens = _method_cost_for_candidates(
+        s_usd, s_flops, s_tokens, s_api_ms = _method_cost_for_candidates(
             m_id, [c.candidate_id for c in clean_cands], include_test_gen=False
         )
         summary_rows.append(
             {
                 "model_id": m_id,
+                "quantization": quant_by_model.get(m_id, "unknown"),
                 "regime": mode,
                 "policy": "single_attempt",
                 "budget_n": 1,
@@ -438,7 +502,16 @@ def run_analysis(
                 "method_usd": round(s_usd, 6),
                 "method_flops": round(s_flops, 2) if s_flops is not None else "",
                 "method_tokens": s_tokens,
-                **_cost_efficiency_cols(m_id, s_usd, s_tokens, s_solved),
+                **_cost_efficiency_cols(
+                    m_id,
+                    s_usd,
+                    s_tokens,
+                    s_solved,
+                    task_count=len(s_map),
+                    api_latency_ms=s_api_ms,
+                    sandbox_duration_ms=0,
+                    greedy_usd=greedy_usd_by_model.get(m_id),
+                ),
             }
         )
         pareto_usd_pts.append(
@@ -483,20 +556,22 @@ def run_analysis(
             rep_flops = 0.0
             has_rep_flops = False
             rep_tokens = 0
+            rep_api_ms = 0
             for tr in clean_trajs:
                 for cp in tr.checkpoints:
                     if cp.turn <= b - 1:
-                        cr = cost_by_cache_key.get(cp.cache_key)
-                        if cr is not None:
+                        for cr in costs_by_cache_key.get(cp.cache_key, []):
                             rep_usd += _cost_usd(cr)
                             rep_tokens += cr.prompt_tokens + cr.completion_tokens
+                            rep_api_ms += cr.latency_ms
                             if cr.estimated_flops is not None:
                                 rep_flops += cr.estimated_flops
                                 has_rep_flops = True
             if reg == "self_generated":
-                tu, tfl, thf, ttok = test_gen_cost_by_model[m_id]
+                tu, tfl, thf, ttok, tlat = test_gen_cost_by_model[m_id]
                 rep_usd += tu
                 rep_tokens += ttok
+                rep_api_ms += tlat
                 if thf:
                     rep_flops += tfl
                     has_rep_flops = True
@@ -514,7 +589,16 @@ def run_analysis(
                     "method_usd": round(rep_usd, 6),
                     "method_flops": round(rep_flops, 2) if has_rep_flops else "",
                     "method_tokens": rep_tokens,
-                    **_cost_efficiency_cols(m_id, rep_usd, rep_tokens, r_solved),
+                    **_cost_efficiency_cols(
+                        m_id,
+                        rep_usd,
+                        rep_tokens,
+                        r_solved,
+                        task_count=len(clean_trajs),
+                        api_latency_ms=rep_api_ms,
+                        sandbox_duration_ms=0,
+                        greedy_usd=greedy_usd_by_model.get(m_id),
+                    ),
                 }
             )
             repair_plot_pts.append({"series": f"{m_id} repair ({reg})", "x": b, "y": acc})
@@ -585,6 +669,32 @@ def run_analysis(
                     **_binary_mcnemar_fields(diffs_sg),
                 }
             )
+
+        # (a1) Small@N (codet_sqrt) - Same-Small Sampled@1 (T=0.7) isolating selection from T
+        if n_b > 1:
+            samp1_map = method_inst_scores.get((m_id, reg, pol, 1), {})
+            if samp1_map:
+                diffs_ss: dict[str, list[float]] = defaultdict(list)
+                for iid, s_score in small_map.items():
+                    if iid in samp1_map and iid in tasks_by_id:
+                        diffs_ss[tasks_by_id[iid].task_id].append(s_score - samp1_map[iid])
+                if diffs_ss:
+                    d_mean, d_lo, d_hi = cluster_bootstrap_paired_diff(
+                        diffs_ss, b_tasks=b_tasks, seed=config.seed
+                    )
+                    paired_contrast_rows.append(
+                        {
+                            "contrast": "small_at_n_minus_small_sampled_n1",
+                            "arch_pair": arch_by_model.get(m_id, "dense"),
+                            "lhs": f"{m_id}:{reg}:{pol}:N={n_b}",
+                            "rhs": f"{m_id}:{reg}:{pol}:N=1",
+                            "mean_diff": round(d_mean, 4),
+                            "ci95_low": round(d_lo, 4),
+                            "ci95_high": round(d_hi, 4),
+                            "paired_tasks": len(diffs_ss),
+                            **_binary_mcnemar_fields(diffs_ss),
+                        }
+                    )
 
     # (a) BigCodeBench-Hard Complete - Instruct paired contrast
     for (m_id, reg, pol, n_b), inst_map in sorted(method_inst_scores.items()):
@@ -765,7 +875,8 @@ def run_analysis(
         p_cnt = sum(1 for r in rows_r if r.result.status == "pass")
         return p_cnt == len(rows_r), f"{regime}: {p_cnt}/{len(rows_r)} selection tests passed"
 
-    tier1_counts: Counter[tuple[str, str]] = Counter()
+    # Stratify Tier-1 errors by scope: greedy_n1 (before selection), selected_n16 (after), pool_all
+    tier1_counts: Counter[tuple[str, str, str]] = Counter()
     for h in heldout:
         if h.target_kind != "candidate":
             continue
@@ -774,7 +885,36 @@ def run_analysis(
             continue
         all_sel_passed, _ = _selection_summary_for_regime(cand.candidate_id, "combined")
         t1 = classify_tier1_error(cand, h, passed_all_selection_tests=all_sel_passed)
-        tier1_counts[(h.model_id, t1)] += 1
+        tier1_counts[(h.model_id, "pool_all", t1)] += 1
+        if cand.decoding_mode == "greedy":
+            tier1_counts[(h.model_id, "greedy_n1", t1)] += 1
+
+    # Also record selected-output Tier-1 distribution at max N (combined codet_sqrt) per model
+    max_n_by_mr_all: dict[tuple[str, str], int] = {}
+    for d in decisions:
+        if d.policy == "codet_sqrt":
+            key = (d.model_id, d.selection_regime)
+            max_n_by_mr_all[key] = max(max_n_by_mr_all.get(key, 0), d.budget_n)
+    seen_sel_t1: set[tuple[str, str]] = set()
+    for d in decisions:
+        if (
+            d.policy != "codet_sqrt"
+            or d.selection_regime != "combined"
+            or d.subsample_id != 0
+            or d.budget_n != max_n_by_mr_all.get((d.model_id, d.selection_regime))
+        ):
+            continue
+        sk = (d.model_id, d.task_instance_id)
+        if sk in seen_sel_t1:
+            continue
+        seen_sel_t1.add(sk)
+        cand_s = cand_by_id.get(d.selected_candidate_id)
+        h_s = held_cand_by_id.get(d.selected_candidate_id)
+        if cand_s is None or h_s is None:
+            continue
+        reg_p, _ = _selection_summary_for_regime(cand_s.candidate_id, "combined")
+        t1_s = classify_tier1_error(cand_s, h_s, passed_all_selection_tests=reg_p)
+        tier1_counts[(d.model_id, "selected_n16", t1_s)] += 1
 
     # Build Tier-2 packet strictly from frozen selected-output failures at max N per model/regime
     failure_packet_inputs: list[dict[str, Any]] = []
@@ -903,8 +1043,8 @@ def run_analysis(
         )
 
     tier1_rows = [
-        {"model_id": m_id, "tier1_class": cls, "count": cnt}
-        for (m_id, cls), cnt in sorted(tier1_counts.items())
+        {"model_id": m_id, "scope": scope, "tier1_class": cls, "count": cnt}
+        for (m_id, scope, cls), cnt in sorted(tier1_counts.items())
     ]
 
     summary_csv, summary_md, summary_tex = write_summary_tables(

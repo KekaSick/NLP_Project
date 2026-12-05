@@ -1,5 +1,6 @@
 """Dataset preparation orchestrator writing isolated selection and held-out manifests."""
 
+import random
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -91,7 +92,13 @@ def _materialize_datasets(
             f"HumanEval+ has only {len(he_all)} non-excluded tasks, "
             f"need {config.benchmarks.humaneval_plus_count}"
         )
-    he_sel = he_all[: config.benchmarks.humaneval_plus_count]
+    if len(he_all) > config.benchmarks.humaneval_plus_count:
+        he_sel = sorted(
+            random.Random(config.seed).sample(he_all, config.benchmarks.humaneval_plus_count),
+            key=lambda v: v.task_id,
+        )
+    else:
+        he_sel = he_all[: config.benchmarks.humaneval_plus_count]
 
     bcb_variants = tuple(config.benchmarks.bigcodebench_hard_variants)
     bcb_sel = sel_adapter.build_bigcodebench_hard_paired(

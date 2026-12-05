@@ -61,7 +61,7 @@
 | Split | HumanEval+ (159 fresh) | BigCodeBench-Hard, 1 variant* (143 fresh) | LiveCodeBench newest `test5+test6` (337 fresh) | Total Unique Tasks | Role |
 | --- | ---: | ---: | ---: | ---: | --- |
 | **Dev / Preflight (`dev-24`)** | `8` | `8` | `8` (`3E/3M/2H`) | **`24`** | Integration, truncation, token-length, and ledger reconciliation check **only**; excluded from confirmatory results. |
-| **Confirmatory (`Core-300`)** | `100` | `100` | `100` (`33E/34M/33H`) | **`300`** | Untouched final evaluation set; manifest frozen before held-out execution. |
+| **Confirmatory (`Core-300`)** | `60` | `120` | `120` (`40E/40M/40H`) | **`300`** | Untouched final evaluation set (anti-ceiling rebalanced after `scientific-critical-thinking` audit); manifest frozen before held-out execution. |
 
 *\*`BigCodeBench-Hard` single variant: `Complete` (docstring + parseable `>>>` examples, uniform 3-regime selection comparison) OR `Instruct` (0 visible tests, isolates self-generated tests) — freeze one variant before manifest lock; never include both in the primary 300-task denominator. Keeping all 3 regimes is cheap here (adding a 3rd regime does not increase total task count); fallback to 2 regimes (`BigCodeBench-Hard` + `LiveCodeBench`) is unnecessary unless Docker image issues block one benchmark.*
 - **Deduplication & contamination limitations (explicit)**: `HumanEval+` (2021/2023) and `BigCodeBench-Hard` (2024) carry non-zero pretraining contamination risk for 2025–2026 models, and intra-benchmark near-duplicates are not removed beyond official upstream task IDs. `LiveCodeBench` is restricted to the newest available shards (`test5+test6`, Sep 2024–Apr 2025) with `contest_date` and `platform` logged for contamination-sensitivity reporting.
@@ -180,7 +180,10 @@ Local engineering and fixture tests below require **$0 API spend** and no extra 
    - **Tier 2 (`~21–31B` active)**: **`google/gemma-4-31b-it`** (`small_secondary`, Dense `31.3B/29.9B`, `coreweave/fp4`) vs. **`tencent/hy3`** (`small_secondary`, MoE `295B/21B`, `tencent/fp8`, `supports_top_p: false`).
    - Empirical expected `Core-300` cash across all 5 models: **`~$6.67`** (`~$7.50` global incl. prior spend); mathematical max-cap+20%+prior **`$46.49 <= $50.00`**.
 3. **Confirmatory contrasts (RESOLVED)**: **`m = 2`** on `small_primary` (`C1`: `qwen3.5-9b@16 vs. qwen3.5-9b@1 Greedy`; `C2`: `qwen3.5-9b@16 vs. gpt-6.1-sol@1`, Holm `α_worst = 0.025`, `80.69%–95.10%` exact McNemar power at `10 pp` for `q = .30/.20`). The remaining 3 open models and 2×2 Dense-vs-MoE comparisons are reported as exploratory with exact counts and 95% CIs.
-4. **`BigCodeBench-Hard` single prompt variant (RESOLVED)**: **`Complete`** (`100` confirmatory + `8` dev tasks).
-5. **Remaining human gates (ON HOLD)**:
-   - Start Docker Desktop locally.
-   - Explicit go-ahead to run live `preflight` (and optional `~$0.40` `dev-24` delta check for the 3 newly added models) and/or launch paid **`Core-300`** (`~$6.67` empirical expected).
+4. **`BigCodeBench-Hard` single prompt variant & split balance (RESOLVED)**: **`Complete`** (`120` confirmatory + `8` dev tasks), paired with `60` `HumanEval+` and `120` `LiveCodeBench` (`40E/40M/40H`) = `300` independent clusters (anti-ceiling rebalance per `scientific-critical-thinking` audit; Kassis et al., 2026, *Scientific Agent Skills*, `arXiv:2609.00065`).
+5. **Explicit methodological scope boundaries (from `scientific-critical-thinking` audit)**:
+   - `C2` (`qwen3.5-9b@16` non-thinking vs. `gpt-6.1-sol@1` native `medium` reasoning) evaluates external test-time compute against a realistic native-reasoning frontier baseline (not a pure parameter-count ablation).
+   - Active FLOPs (`2 · N_active · tokens`) is an approximate theoretical axis unadjusted for quantization (`bf16` / `fp8` / `fp4` / `nvfp4`), which is logged alongside every model in all tables.
+   - `pareto_cost.csv` reports USD, FLOPs, tokens, API latency, local sandbox execution time, `usd_per_task`, `usd_per_solved_task`, and `cost_multiplier_vs_greedy`, summing all retried charges per `cache_key`; `tier1_errors.csv` stratifies by `scope ∈ {greedy_n1, selected_n16, pool_all}`; `paired_contrasts.csv` reports both `CodeT@16 - Greedy@1` and `CodeT@16 - Sampled@1` (isolating temperature from selection).
+6. **Remaining human gates (ON HOLD)**:
+   - Explicit go-ahead to launch paid **`Core-300`** (`~$5.63` empirical expected).

@@ -40,23 +40,39 @@ def compute_execution_fingerprint(req: SandboxRequest) -> str:
 
 
 def _instrument_assert_for_output(assert_code: str) -> str:
-    """Wrap `assert lhs == rhs` so __nlp_eval_output__ captures lhs for MBR-EXEC clustering."""
+    """Wrap the final `assert lhs == rhs` so __nlp_eval_output__ captures lhs for MBR-EXEC."""
     try:
         tree = ast.parse(assert_code, mode="exec")
     except SyntaxError:
         return assert_code
+    if not tree.body:
+        return assert_code
+    last = tree.body[-1]
     if (
-        len(tree.body) == 1
-        and isinstance(tree.body[0], ast.Assert)
-        and isinstance(tree.body[0].test, ast.Compare)
-        and len(tree.body[0].test.ops) == 1
-        and isinstance(tree.body[0].test.ops[0], ast.Eq)
-        and len(tree.body[0].test.comparators) == 1
+        isinstance(last, ast.Assert)
+        and isinstance(last.test, ast.Compare)
+        and len(last.test.ops) == 1
+        and isinstance(last.test.ops[0], ast.Eq)
+        and len(last.test.comparators) == 1
     ):
-        lhs = ast.unparse(tree.body[0].test.left)
-        rhs = ast.unparse(tree.body[0].test.comparators[0])
-        return f"__nlp_eval_output__ = ({lhs})\nassert __nlp_eval_output__ == ({rhs})"
+        prefix = [ast.unparse(stmt) for stmt in tree.body[:-1]]
+        lhs = ast.unparse(last.test.left)
+        rhs = ast.unparse(last.test.comparators[0])
+        prefix.append(f"__nlp_eval_output__ = ({lhs})")
+        prefix.append(f"assert __nlp_eval_output__ == ({rhs})")
+        return "\n".join(prefix)
     return assert_code
+
+
+def _solution_entry_point_binder(entry_point: str | None) -> str:
+    """Bind `Solution().<entry_point>` into locals when a LeetCode-style class is defined."""
+    if not entry_point or not entry_point.isidentifier():
+        return ""
+    return (
+        f"if {entry_point!r} not in locals() and 'Solution' in locals() "
+        f"and hasattr(Solution, {entry_point!r}):\n"
+        f"    {entry_point} = getattr(Solution(), {entry_point!r})\n"
+    )
 
 
 def _lcb_functional_single_case_harness(fn_name: str, raw_inp: str, expected: str) -> str:
@@ -129,6 +145,9 @@ def build_selection_sandbox_request(
         if test.test_kind == "assert"
         else test.code_or_input
     )
+    binder = _solution_entry_point_binder(task.entry_point)
+    if binder:
+        test_code = binder + test_code
     return SandboxRequest(
         image_ref=image_ref,
         code=candidate.sanitized_code,

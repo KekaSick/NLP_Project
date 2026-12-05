@@ -2,13 +2,16 @@
 
 - **Project**: What Small Coding Models Can and Cannot Do
 - **Status**: **DESIGN FROZEN FOR LOCAL PREPARATION — PAID `dev-24` AND FULL RUN ON HOLD.**
-  - **Agreed (2026-12-05)**:
-    - Target budget ceiling **`<= $30.00 USD`** (global cap including `$0.25354573` already spent); **`$50.00 USD`** reserved strictly as an emergency ceiling *only* if `dev-24` proves `12k` frontier output truncates (`> 5–10%`) or `flex` is unavailable.
-    - Verbatim original project promise; **`10 pp`** target detectable effect for statistical power planning (`m = 2`, Holm `α_worst = 0.025`, `n_final = 300`).
-    - Locked core lineup (`R = 1`, `N = 16` cached pool): **`qwen/qwen3.5-9b`** (`small_primary`) + **`nvidia/nemotron-3.5-lightning`** (`small_secondary`, MoE 30B/3B) vs. **`openai/gpt-6.1-sol`** (`openai/flex`, `12k` native output cap, `reasoning_effort: medium`, verified on `dev-24`).
+  - **Agreed (2026-12-05 — Variant A 2×2 2026 Iso-FLOPs Lineup)**:
+    - Global hard cap **`$50.00 USD`** (preferred actual cash spend **`<= $30.00`**; empirical expected global spend for all 5 Variant A models on `Core-300` is **`~$7.50`**, while mathematical max-cap+20%+prior is **`$46.49 <= $50.00`**).
+    - Verbatim original project promise; **`10 pp`** target detectable effect for statistical power planning (`m = 2`, Holm `α_worst = 0.025`, `n_final = 300`, carried by `qwen3.5-9b`; all other models & 2×2 Dense-vs-MoE contrasts are exploratory with 95% CIs).
+    - Locked **Variant A 2×2 2026 lineup** (`R = 1`, all 4 open models at `N = 1` greedy + `N = 16` cached pool + `2` self-tests, non-thinking `2048` cap):
+      - **Tier 1 (`~10–12B` active)**: **`qwen/qwen3.5-9b`** (`small_primary`, Dense `9.65B / 7.17B` non-emb, `2026-03`, `deepinfra/bf16/flex`) vs. **`nvidia/nemotron-3.5-super-vl`** (`small_secondary`, Sparse MoE `120B / 12B` active, `2026-10`, `darkbloom/nvfp4`).
+      - **Tier 2 (`~21–31B` active)**: **`google/gemma-4-31b-it`** (`small_secondary`, Dense `31.3B / 29.9B` non-emb, `2026-04`, `coreweave/fp4`) vs. **`tencent/hy3`** (`small_secondary`, Sparse MoE `295B / 21B` active, `2026-07`, `tencent/fp8`, `supports_top_p: false`).
+      - **Frontier Reference (`N = 1`)**: **`openai/gpt-6.1-sol`** (`openai/flex`, `12k` native output cap, `reasoning_effort: medium`, `0/24` truncations verified on `dev-24`).
     - `BigCodeBench-Hard` single prompt variant: **`Complete`** (uniform 3-regime visible + self-test comparison).
     - Separate configs and physical run directories: `configs/exp_dev_24.yaml` (`runs/exp-dev-24-2026/`) and `configs/exp_core_300.yaml` (`runs/exp-core-300-2026/`), strictly excluding all 15 legacy pilot tasks and keeping `dev-24 ∩ Core-300 = ∅`.
-  - **Still Gated (ON HOLD)**: Paid `dev-24` launch (`~$0.93` central / `~$2.16` max-cap+20%) and paid `Core-300` launch require explicit user authorization after local `$0` readiness checks pass.
+  - **Still Gated (ON HOLD)**: Paid `dev-24` delta check for the 3 newly added Variant A models (`~$0.40`) and paid `Core-300` launch (`~$6.67` empirical expected) require explicit user authorization.
 - **Owner**: Gemini 4 Neon (high thinking) — *advisory sanity check by GPT-6.1 Sol; final authority rests with the user*
 - **Date**: `2026-12-04`
 - **References**:
@@ -171,10 +174,13 @@ Local engineering and fixture tests below require **$0 API spend** and no extra 
 
 ## 6. Resolved Core Choices & Remaining Launch Gates
 
-1. **Frontier `N=1` model & output cap (RESOLVED)**: **`openai/gpt-6.1-sol` (`openai/flex`, `12k` native output cap, `reasoning_effort: medium`)** — central global **`$12.83`**, max-cap+20% **`$29.44 <= $30.00`** target budget. Emergency fallback to `16k` (`$16.23` central / `$37.40` max-cap+20%) or `standard` tier is triggered *only* if `dev-24` demonstrates unacceptable truncation (`> 5–10%`) or `flex` instability.
-2. **Small models (RESOLVED)**: **`qwen/qwen3.5-9b`** (`small_primary`, Dense `9.65B/7.17B`, `deepinfra/bf16/flex`) + **`nvidia/nemotron-3.5-lightning`** (`small_secondary`, MoE `30B/3B` active, `darkbloom/int4`), both non-thinking `2048` cap, `N = 1` greedy + `N = 16` sampled + `2` self-test calls.
-3. **Confirmatory contrasts (RESOLVED)**: **`m = 2`** (`C1`: `9B@16 vs. 9B@1 Greedy`; `C2`: `9B@16 vs. gpt-6.1-sol@1`, Holm `α_worst = 0.025`, `80.69%–95.10%` exact McNemar power at `10 pp` for `q = .30/.20`).
+1. **Frontier `N=1` model & output cap (RESOLVED)**: **`openai/gpt-6.1-sol` (`openai/flex`, `12k` native output cap, `reasoning_effort: medium`)** — verified on `dev-24` with `0/24` truncations (`max_out = 4,148`), `87.5%` accuracy, and `$0.066` spend (`~$0.83` extrapolated on `Core-300`).
+2. **2×2 Iso-FLOPs 2026 Open-Weight Lineup (RESOLVED — Variant A, all `N=1+16` + 2 self-tests)**:
+   - **Tier 1 (`~10–12B` active)**: **`qwen/qwen3.5-9b`** (`small_primary`, Dense `9.65B/7.17B`, `deepinfra/bf16/flex`) vs. **`nvidia/nemotron-3.5-super-vl`** (`small_secondary`, MoE `120B/12B`, `darkbloom/nvfp4`).
+   - **Tier 2 (`~21–31B` active)**: **`google/gemma-4-31b-it`** (`small_secondary`, Dense `31.3B/29.9B`, `coreweave/fp4`) vs. **`tencent/hy3`** (`small_secondary`, MoE `295B/21B`, `tencent/fp8`, `supports_top_p: false`).
+   - Empirical expected `Core-300` cash across all 5 models: **`~$6.67`** (`~$7.50` global incl. prior spend); mathematical max-cap+20%+prior **`$46.49 <= $50.00`**.
+3. **Confirmatory contrasts (RESOLVED)**: **`m = 2`** on `small_primary` (`C1`: `qwen3.5-9b@16 vs. qwen3.5-9b@1 Greedy`; `C2`: `qwen3.5-9b@16 vs. gpt-6.1-sol@1`, Holm `α_worst = 0.025`, `80.69%–95.10%` exact McNemar power at `10 pp` for `q = .30/.20`). The remaining 3 open models and 2×2 Dense-vs-MoE comparisons are reported as exploratory with exact counts and 95% CIs.
 4. **`BigCodeBench-Hard` single prompt variant (RESOLVED)**: **`Complete`** (`100` confirmatory + `8` dev tasks).
 5. **Remaining human gates (ON HOLD)**:
-   - Explicit go-ahead to run paid **`dev-24`** (`~$0.93` central / `~$2.16` max-cap+20%) after `$0` checklist items 1–5 pass.
-   - Explicit go-ahead to run paid **`Core-300`** after reviewing `dev-24` telemetry (truncation, endpoint stability, ledger reconciliation).
+   - Start Docker Desktop locally.
+   - Explicit go-ahead to run live `preflight` (and optional `~$0.40` `dev-24` delta check for the 3 newly added models) and/or launch paid **`Core-300`** (`~$6.67` empirical expected).

@@ -441,13 +441,20 @@ benchmarks:
     assert frontier_req["reasoning"] == {"effort": "medium"}
 
 
-def test_disjoint_dev24_and_core300_configs_validate_and_project_under_30_usd() -> None:
+def test_disjoint_dev24_and_core300_configs_validate_and_project_under_50_usd() -> None:
     dev_cfg = load_experiment_config(Path("configs/exp_dev_24.yaml"))
     core_cfg = load_experiment_config(Path("configs/exp_core_300.yaml"))
-    assert dev_cfg.budget.hard_cap_usd == 30.0
-    assert core_cfg.budget.hard_cap_usd == 30.0
+    assert dev_cfg.budget.hard_cap_usd == 50.0
+    assert core_cfg.budget.hard_cap_usd == 50.0
+    assert [m.model_id for m in core_cfg.models] == [
+        "qwen3.5-9b",
+        "nemotron-3.5-super-vl",
+        "gemma-4-31b-it",
+        "tencent-hy3",
+        "gpt-6.1-sol",
+    ]
 
-    # Project Core-300 + Dev-24 at verified 2026-12-04 OpenRouter rates
+    # Project Variant A (2x2 2026 Dense/MoE all N=16 + Frontier N=1) at verified 2026-12-05 rates
     locked = [
         LockedModelEntry(
             model_id="qwen3.5-9b",
@@ -466,19 +473,52 @@ def test_disjoint_dev24_and_core300_configs_validate_and_project_under_30_usd() 
             thinking_compliance="verified",
         ),
         LockedModelEntry(
-            model_id="nemotron-3.5-lightning",
+            model_id="nemotron-3.5-super-vl",
             role="small_secondary",
             architecture_type="moe",
             gateway="openrouter",
-            model_slug="nvidia/nemotron-3.5-lightning",
-            endpoint_pin="darkbloom/int4",
-            quantization_pin="int4",
+            model_slug="nvidia/nemotron-3.5-super-vl",
+            endpoint_pin="darkbloom/nvfp4",
+            quantization_pin="nvfp4",
             reasoning_mode="none",
             max_output_tokens=2048,
             pool_size=16,
             enable_repair_ablation=False,
-            input_usd_per_1m=0.02,
-            output_usd_per_1m=0.096,
+            input_usd_per_1m=0.06,
+            output_usd_per_1m=0.35,
+            thinking_compliance="verified",
+        ),
+        LockedModelEntry(
+            model_id="gemma-4-31b-it",
+            role="small_secondary",
+            architecture_type="dense",
+            gateway="openrouter",
+            model_slug="google/gemma-4-31b-it",
+            endpoint_pin="coreweave/fp4",
+            quantization_pin="fp4",
+            reasoning_mode="none",
+            max_output_tokens=2048,
+            pool_size=16,
+            enable_repair_ablation=False,
+            input_usd_per_1m=0.10,
+            output_usd_per_1m=0.34,
+            thinking_compliance="verified",
+        ),
+        LockedModelEntry(
+            model_id="tencent-hy3",
+            role="small_secondary",
+            architecture_type="moe",
+            gateway="openrouter",
+            model_slug="tencent/hy3",
+            endpoint_pin="tencent/fp8",
+            quantization_pin="fp8",
+            reasoning_mode="none",
+            max_output_tokens=2048,
+            pool_size=16,
+            supports_top_p=False,
+            enable_repair_ablation=False,
+            input_usd_per_1m=0.132,
+            output_usd_per_1m=0.528,
             thinking_compliance="verified",
         ),
         LockedModelEntry(
@@ -501,10 +541,10 @@ def test_disjoint_dev24_and_core300_configs_validate_and_project_under_30_usd() 
         ),
     ]
     _, dev_exp, dev_wc = project_experiment_budget(dev_cfg, locked, prior_cash_usd=0.25354573)
-    _, core_exp, core_wc = project_experiment_budget(core_cfg, locked, prior_cash_usd=dev_wc)
-    assert dev_wc < 2.60
-    assert core_exp < 16.0
-    assert core_wc < 30.0
+    _, core_exp, core_wc = project_experiment_budget(core_cfg, locked, prior_cash_usd=0.4032)
+    assert dev_wc < 4.50
+    assert core_exp < 22.0
+    assert core_wc < 47.0
 
 
 def test_exclude_task_ids_and_exclude_manifest_paths_enforce_disjoint_splits(

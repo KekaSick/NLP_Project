@@ -1,9 +1,11 @@
-# Dev-24 Preflight & Validation Split Configuration
-# Part of the focused $30-target ($50 emergency ceiling) Core-300 protocol:
-#   docs/specs/core-study-50-usd.md
+# Dev-24 Preflight & Validation Split Configuration — Variant A (2026 2x2 Iso-FLOPs Matrix)
+# Spec: docs/specs/core-study-50-usd.md
+# Lineup: 2x2 2026 Dense vs. MoE (all N=16) + 1 Native Frontier Reference (N=1, 12k):
+#   Tier 1 (~10-12B active): qwen3.5-9b (9.65B dense) vs nemotron-3.5-super-vl (120B/12B MoE)
+#   Tier 2 (~21-31B active): gemma-4-31b-it (31.3B dense) vs tencent-hy3 (295B/21B MoE)
+#   Frontier (N=1):          gpt-6.1-sol (openai/flex, 12k native medium)
 # Status: LOCAL PREPARATION READY — PAID RUNS ON HOLD PENDING EXPLICIT USER APPROVAL.
 # Strictly excludes all 15 legacy pilot tasks from runs/exp-main-2026/.
-# Projected dev-24 cash cost: ~$0.93 central / ~$2.16 max-cap base + 20% contingency.
 
 experiment_id: exp-dev-24-2026
 seed: 2026
@@ -11,9 +13,9 @@ runs_dir: runs
 subset_mode: full
 
 budget:
-  # Target global cash cap <= $30.00 (including $0.25354573 already spent in exp-main-2026).
-  # Emergency ceiling of $50.00 applies ONLY if dev-24 demonstrates 12k truncation > 5-10% or flex instability.
-  hard_cap_usd: 30.0
+  # Global cash hard cap in USD across legacy pilot + dev-24 + Core-300 (user-approved $50 ceiling;
+  # empirical expected Core-300 spend is ~$6.67, while max-cap+20%+prior is $46.49 <= $50.00).
+  hard_cap_usd: 50.0
   prior_spend_ledger_paths:
     - runs/exp-main-2026/cost_ledger.jsonl
   max_input_tokens_code_gen: 1800
@@ -31,7 +33,7 @@ gateways:
     timeout_seconds: 180.0
 
 models:
-  # Primary small model (Dense 9.65B / 7.17B non-emb) — carries confirmatory contrasts C1 & C2
+  # Tier 1 Dense (~10B active) — primary small model carrying confirmatory contrasts C1 & C2
   - model_id: qwen3.5-9b
     role: small_primary
     architecture_type: dense
@@ -47,19 +49,52 @@ models:
     enable_thinking_ablation: false
     enable_repair_ablation: false
 
-  # Secondary small model (Sparse MoE 30B / 3B active) — dense-vs-MoE & plural small-model coverage
-  - model_id: nemotron-3.5-lightning
+  # Tier 1 MoE (~12B active, Oct 2026) — iso-FLOPs partner for qwen3.5-9b
+  - model_id: nemotron-3.5-super-vl
     role: small_secondary
     architecture_type: moe
     gateway: openrouter
-    model_slug: nvidia/nemotron-3.5-lightning
-    endpoint_pin: darkbloom/int4
-    quantization_pin: int4
+    model_slug: nvidia/nemotron-3.5-super-vl
+    endpoint_pin: darkbloom/nvfp4
+    quantization_pin: nvfp4
     reasoning_mode: none
     max_output_tokens: 2048
     pool_size: 16
-    total_params: 30000000000
-    non_embedding_active_params: 3000000000
+    total_params: 120000000000
+    non_embedding_active_params: 12000000000
+    enable_thinking_ablation: false
+    enable_repair_ablation: false
+
+  # Tier 2 Dense (~31B active, Apr 2026) — upper-tier 2026 dense
+  - model_id: gemma-4-31b-it
+    role: small_secondary
+    architecture_type: dense
+    gateway: openrouter
+    model_slug: google/gemma-4-31b-it
+    endpoint_pin: coreweave/fp4
+    quantization_pin: fp4
+    reasoning_mode: none
+    max_output_tokens: 2048
+    pool_size: 16
+    total_params: 31270000000
+    non_embedding_active_params: 29900000000
+    enable_thinking_ablation: false
+    enable_repair_ablation: false
+
+  # Tier 2 MoE (~21B active, Jul 2026) — iso-FLOPs partner for gemma-4-31b-it
+  - model_id: tencent-hy3
+    role: small_secondary
+    architecture_type: moe
+    gateway: openrouter
+    model_slug: tencent/hy3
+    endpoint_pin: tencent/fp8
+    quantization_pin: fp8
+    reasoning_mode: none
+    max_output_tokens: 2048
+    pool_size: 16
+    supports_top_p: false
+    total_params: 295000000000
+    non_embedding_active_params: 21000000000
     enable_thinking_ablation: false
     enable_repair_ablation: false
 

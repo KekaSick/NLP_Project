@@ -8,8 +8,10 @@
 #   Frontier (N=1):          gpt-6.1-sol (openai/flex, 12k native medium — stochastic N=1, not Greedy T=0)
 # Status: LOCAL PREPARATION READY — PAID RUNS ON HOLD PENDING EXPLICIT USER APPROVAL.
 # Strictly excludes all 15 legacy pilot tasks AND all 24 disjoint dev-24 tasks.
-# Empirical expected Core-300 spend: ~$5.63 (~$6.36 global) | conservative preflight: $19.46
-# Mathematical max-cap+20%+prior: $46.82 <= $50.00 (verified 2026-12-05).
+# Includes Add-On A: iterative repair ablation (B in {1..5}, 2 regimes) + Tier-1.5 reward-hacking
+# audit on primary small model qwen3.5-9b.
+# Empirical expected Core-300 spend: ~$5.80-$7.10 (~$6.55-$7.85 global) | conservative preflight: $19.66
+# Mathematical max-cap+20%+prior: $48.22 <= $50.00 (verified 2026-12-05).
 
 experiment_id: exp-core-300-2026
 seed: 2026
@@ -52,7 +54,7 @@ models:
     total_params: 9653104368
     non_embedding_active_params: 7170000000
     enable_thinking_ablation: false
-    enable_repair_ablation: false
+    enable_repair_ablation: true
 
   # Tier 1 MoE (~12B active, Oct 2026) — iso-FLOPs partner for qwen3.5-9b
   - model_id: nemotron-3.5-super-vl

@@ -20,9 +20,9 @@
 | Promised Clause | Concrete `Core-300` Variant A Deliverable & Evidence Artifact |
 | --- | --- |
 | **Compare small coding models on programming tasks** | **4 modern 2026 cost-efficient open-weight models** across two approximate active-parameter tiers — **Tier 1 (`~7–12B` active)**: `qwen/qwen3.5-9b` (`small_primary`, Dense `9.65B / 7.17B` non-emb) & `nvidia/nemotron-3.5-super-vl` (MoE `120B / 12B` active); **Tier 2 (`~21–30B` active)**: `google/gemma-4-31b-it` (Dense `31.3B / 29.9B` non-emb) & `tencent/hy3` (MoE `295B / 21B` active) — evaluated across **3 programming regimes** (`60` `HumanEval+`, `120` `BigCodeBench-Hard Complete`, `120` `LiveCodeBench` `40E/40M/40H` = **`300` independent tasks**). `qwen3.5-9b` (`<= 10B` dense) anchors the primary small-model confirmatory claims; Tier 2 extends the open-weight cost-efficiency curve without inflating multiplicity. |
-| **Multiple solutions + test-based selection vs. same-small `N=1` and single-attempt larger model** | Per open-weight model: `1` greedy `N=1` (`T=0.0`) + `1` cached **Candidate Pool** of `N=16` sampled (`T=0.7`) + `2` **Self-Generated Tests** calls (`19` calls/task/model). Evaluate **`N ∈ {1, 2, 4, 8, 16}` offline** over the cached `16 × M` Docker **Execution Matrix** (`codet_sqrt` primary on `combined`; `pass_count_first`, `pass_count_tieset`, `mbr_exec`, `native_visible`, `self_generated` as offline ablations). Compare on identical 300 tasks against **`openai/gpt-6.1-sol`** (`N=1`, native `medium` reasoning, `12k` cap) in `paired_contrasts.csv` (reporting both `CodeT@16 - Greedy@1` and `CodeT@16 - Sampled@1` to separate temperature from selection). |
-| **Compare correctness and computational cost** | Report held-out pass rate with paired counts `(n10, n01)`, exact McNemar p-values (Holm-adjusted for `m=2`), and 95% cluster-bootstrap CIs alongside full **Computational Cost** in `pareto_cost.csv`: code-gen + self-test + charged retries, reasoning tokens counted **once** inside output tokens, verified API USD (`usd_per_task`, `usd_per_solved_task`, `cost_multiplier_vs_greedy`), token breakdowns, `aggregate_api_latency_ms` + sampled-only `sandbox_duration_ms`, and active inference FLOPs (`2 · N_active_non_emb · tokens`) **strictly among open-weight models** (never against closed frontier models). |
-| **Analyze types of errors (syntax, incorrect logic, spec misunderstanding)** | **Tier 1** (`tier1_errors.csv`, stratified by `scope ∈ {greedy_n1, selected_n16, pool_all}`): 100% automated execution/AST classification (`L0–L3b`), **strictly separating** `infra_error`, `policy_refusal`, `empty_completion`, and `truncated_completion`, plus subset-matched **Generation Miss** vs. **Selection Failure** (`confident_wrong_consensus`). **Tier 2** (`tier2_annotation_packet.csv` + `tier2_blinding_key.csv`): blinded manual semantic audit of **`60` failing cases** (`20` per benchmark, `$0` API cost) with written evidence quotes across `spec_misunderstanding`, `algorithmic_or_logic_error`, `missing_edge_case`, `api_or_library_misuse`, `faulty_self_generated_tests`, and `syntax_or_incomplete`. |
+| **Multiple solutions + test-based selection vs. same-small `N=1` and single-attempt larger model** | Per open-weight model: `1` greedy `N=1` (`T=0.0`) + `1` cached **Candidate Pool** of `N=16` sampled (`T=0.7`) + `2` **Self-Generated Tests** calls (`19` calls/task/model). Evaluate **`N ∈ {1, 2, 3, 4, 5, 8, 16}` offline** over the cached `16 × M` Docker **Execution Matrix** (`codet_sqrt` primary on `combined`; `pass_count_first`, `pass_count_tieset`, `mbr_exec`, `native_visible`, `self_generated` as offline ablations). Additionally run **sequential iterative repair** (`B ∈ {1..5}` across `self_generated` & `native_visible`) on primary small model `qwen3.5-9b` to compare parallel Best-of-N voting vs. sequential test-driven mutation at matched budgets. Compare on identical 300 tasks against **`openai/gpt-6.1-sol`** (`N=1`, native `medium` reasoning, `12k` cap) in `paired_contrasts.csv` (reporting both `CodeT@16 - Greedy@1` and `CodeT@16 - Sampled@1` to separate temperature from selection). |
+| **Compare correctness and computational cost** | Report held-out pass rate with paired counts `(n10, n01)`, exact McNemar p-values (Holm-adjusted for `m=2`), and 95% cluster-bootstrap CIs alongside full **Computational Cost** in `pareto_cost.csv`: code-gen + self-test + repair + charged retries, reasoning tokens counted **once** inside output tokens, verified API USD (`usd_per_task`, `usd_per_solved_task`, `cost_multiplier_vs_greedy`), token breakdowns, `aggregate_api_latency_ms` + sampled-only `sandbox_duration_ms`, and active inference FLOPs (`2 · N_active_non_emb · tokens`) **strictly among open-weight models** (never against closed frontier models). |
+| **Analyze types of errors (syntax, incorrect logic, spec misunderstanding) & test-gaming** | **Tier 1** (`tier1_errors.csv`, stratified by `scope ∈ {greedy_n1, selected_n16, pool_all}`): 100% automated execution/AST classification (`L0–L3b`), **strictly separating** `infra_error`, `policy_refusal`, `empty_completion`, and `truncated_completion`, plus subset-matched **Generation Miss** vs. **Selection Failure** (`confident_wrong_consensus`). **Tier 1.5** (`reward_hacking_audit.csv`, `reward_hacking_summary.csv`, `repair_overfit_curves.png`, `repair_vs_parallel.png`): automated AST & selection-vs-heldout overfitting audit on `qwen3.5-9b` repair trajectories (`hardcoded_selection_literal`, `branch_bloat_without_generalization`, `exception_swallowing_hack`, `self_test_collusion`). **Tier 2** (`tier2_annotation_packet.csv` + `tier2_blinding_key.csv`): blinded manual semantic audit of **`60` failing cases** (`20` per benchmark, `$0` API cost) with written evidence quotes across `spec_misunderstanding`, `algorithmic_or_logic_error`, `missing_edge_case`, `api_or_library_misuse`, `faulty_self_generated_tests`, `syntax_or_incomplete`, and `test_gaming_or_hardcoding`. |
 | **Separate tests for final evaluation** | Hard architectural isolation ([ADR-0002](../adr/0002-strict-selection-vs-final-eval-isolation.md)) verified by static AST + runtime tests (`selection/` and `datasets/selection.py` never import or read held-out fields). Disjoint manifests: `legacy pilot (15) ∩ dev-24 (24) ∩ Core-300 (300) = ∅`, frozen before held-out execution. |
 
 ---
@@ -35,7 +35,7 @@ All 5 models run on OpenRouter with verified 2026-12-05 endpoint pins (`configs/
 
 | Model ID | Role | Family & Release | Arch & Params (Total / Active Non-Emb) | OpenRouter Pin & Quant | Mode & Cap | Runs / Task |
 | --- | --- | --- | --- | --- | --- | --- |
-| `qwen3.5-9b` | `small_primary` *(confirmatory)* | Alibaba Qwen3.5 (`2026-03`) | Dense · `9.65B / 7.17B` | `deepinfra/bf16/flex` (`bf16`) | Non-thinking (`2,048`) | `1` greedy + `16` sampled + `2` self-tests |
+| `qwen3.5-9b` | `small_primary` *(confirmatory)* | Alibaba Qwen3.5 (`2026-03`) | Dense · `9.65B / 7.17B` | `deepinfra/bf16/flex` (`bf16`) | Non-thinking (`2,048`) | `1` greedy + `16` sampled + `2` self-tests + **iterative repair (`B=1..5`, 2 regimes)** |
 | `nemotron-3.5-super-vl` | `small_secondary` *(exploratory)* | NVIDIA Nemotron 3.5 (`2026-10`) | Sparse MoE · `120B / 12B` active | `darkbloom/nvfp4` (`nvfp4`) | Non-thinking (`2,048`) | `1` greedy + `16` sampled + `2` self-tests |
 | `gemma-4-31b-it` | `small_secondary` *(exploratory)* | Google Gemma 4 (`2026-04`) | Dense · `31.3B / 29.9B` | `coreweave/fp4` (`fp4`) | Non-thinking (`2,048`) | `1` greedy + `16` sampled + `2` self-tests |
 | `tencent-hy3` | `small_secondary` *(exploratory)* | Tencent Hy3 (`2026-07`) | Sparse MoE · `295B / 21B` active | `tencent/fp8` (`fp8`, `top_p` omitted) | Non-thinking (`2,048`) | `1` greedy + `16` sampled + `2` self-tests |
@@ -60,7 +60,7 @@ All 5 models run on OpenRouter with verified 2026-12-05 endpoint pins (`configs/
 ### 2.3 Selection, Offline `N` Curves & Predeclared Statistical Plan
 
 - **Primary predeclared selector**: `codet_sqrt` ($|T_x| \times \sqrt{|S_x|}$) on `combined` (`native_visible ∪ self_generated`) at `N=16`, with frozen deterministic fallback (`candidate 0` + explicit `fallback_reason` flag) if `M_valid = 0` or `max |T_x| = 0`.
-- **Offline curves (`$0` extra API cost)**: `N ∈ {1, 2, 4, 8, 16}` computed offline from the single cached `N=16` pool (`N=1` exact across all 16 draws + `Greedy N=1` separately; `N ∈ {2, 4, 8}` via `200` seeded subsamples without replacement). Offline selector/regime ablations (`pass_count_first`, `pass_count_tieset`, `mbr_exec`, `native_visible`-only, `self_generated`-only) are strictly **exploratory**.
+- **Offline curves (`$0` extra API cost)**: `N ∈ {1, 2, 3, 4, 5, 8, 16}` computed offline from the single cached `N=16` pool (`N=1` exact across all 16 draws + `Greedy N=1` separately; `N ∈ {2, 3, 4, 5, 8}` via `200` seeded subsamples without replacement, enabling matched-budget comparison with sequential repair at `B ∈ {1, 2, 3, 4, 5}`). Offline selector/regime ablations (`pass_count_first`, `pass_count_tieset`, `mbr_exec`, `native_visible`-only, `self_generated`-only) and sequential repair contrasts are strictly **exploratory**.
 - **Confirmatory family (`m = 2`, Holm-Bonferroni `α_worst = 0.025`, two-sided exact conditional McNemar on `n_final = 300`)**:
   1. **`C1` (Selection Gain)**: `qwen3.5-9b @ N=16 (codet_sqrt, combined)` vs. `qwen3.5-9b @ N=1 (Greedy)`. *(Also report `CodeT@16 - Sampled@1` exploratorily to separate temperature `T=0.7` from selection.)*
   2. **`C2` (Frontier Reference Gap)**: `qwen3.5-9b @ N=16 (codet_sqrt, combined)` vs. `gpt-6.1-sol @ N=1 (native medium)`.
@@ -90,9 +90,12 @@ All 5 models run on OpenRouter with verified 2026-12-05 endpoint pins (`configs/
    - Program classes: `L0_pass`, `L1_syntax_or_format`, `L2a_import_or_api_error`, `L2b_runtime_exception`, `L2c_timeout_or_resource`, `L3a_wrong_answer_passed_selection`, `L3b_wrong_answer_failed_selection`.
    - Strictly separated boundary/infra classes: `infra_error` (excluded from accuracy denominator and reported separately), `policy_refusal`, `empty_completion`, `truncated_completion`.
    - Stratified by `scope ∈ {greedy_n1, selected_n16, pool_all}` + subset-matched **Generation Miss** vs. **Selection Failure** (`confident_wrong_consensus`).
-2. **Tier 2 (`tier2_annotation_packet.csv`, Blinded Manual Audit — `60` Cases, `$0` API Cost)**:
+2. **Tier 1.5 (`reward_hacking_audit.csv`, `reward_hacking_summary.csv`, 100% Automated on `qwen3.5-9b` Repair Trajectories, `$0` extra API Cost)**:
+   - Quantifies turn-by-turn `selection_pass_rate` vs. held-out `heldout_pass_rate`, `selection_overfit_rate`, and `heldout_regression_rate` across `self_generated` and `native_visible` repair regimes (`repair_overfit_curves.png`, `repair_vs_parallel.png`).
+   - Static AST detectors flag `hardcoded_selection_literal`, `branch_bloat_without_generalization`, `exception_swallowing_hack`, and `self_test_collusion`.
+3. **Tier 2 (`tier2_annotation_packet.csv`, Blinded Manual Audit — `60` Cases, `$0` API Cost)**:
    - Seed-locked (`seed=2026`) stratified sample of **`60` failing selected outputs** (`~20` per benchmark across `L3a/L3b/L2` and `Generation Miss` vs. `Selection Failure`), with `model_id`, `selection_regime`, and `candidate_id` isolated in `tier2_blinding_key.csv`.
-   - Mutually exclusive primary causes with required evidence quotes (prompt excerpt, code snippet, `stderr_tail[-500:]`): `spec_misunderstanding`, `algorithmic_or_logic_error`, `missing_edge_case`, `api_or_library_misuse`, `faulty_self_generated_tests`, `syntax_or_incomplete` (plus `test_gaming_or_hardcoding` if optional repair extension is enabled).
+   - Mutually exclusive primary causes with required evidence quotes (prompt excerpt, code snippet, `stderr_tail[-500:]`): `spec_misunderstanding`, `algorithmic_or_logic_error`, `missing_edge_case`, `api_or_library_misuse`, `faulty_self_generated_tests`, `syntax_or_incomplete`, and `test_gaming_or_hardcoding`.
    - Double-code `15–20` overlapping cases for Cohen's $\kappa$ if a second annotator is available; otherwise report single-annotator limitation alongside per-case evidence notes. Estimated human effort (~3–5 hours) is separate from API cash.
 
 ---
@@ -106,38 +109,39 @@ Computed directly via `project_experiment_budget()` against live 2026-12-05 Open
 | Component (`Core-300`, 300 tasks, `R = 1`) | Live Rate (`$/1M` in/out) | Empirical Extrapolation (`dev-24 × 12.5`) | Conservative `preflight` Expected | Max-Cap Base (`1800 in / cap out`) |
 | --- | ---: | ---: | ---: | ---: |
 | `qwen3.5-9b` (`N=1+16` + 2 self-tests, `2048` cap) | `$0.080 / $0.120` | `~$0.55` | `$0.75` | `$2.22` |
+| `qwen3.5-9b` (**Add-On A: repair**, 2 regimes, `B=1..5`) | `$0.080 / $0.120` | `~$0.17–$0.50` | `$0.17` | `$1.17` |
 | `nemotron-3.5-super-vl` (`N=1+16` + 2 self-tests, `2048` cap) | `$0.060 / $0.350` | `~$1.15` | `$1.46` | `$4.70` |
 | `gemma-4-31b-it` (`N=1+16` + 2 self-tests, `2048` cap) | `$0.100 / $0.340` | `~$1.25` | `$1.59` | `$5.00` |
 | `tencent-hy3` (`N=1+16` + 2 self-tests, `2048` cap) | `$0.132 / $0.528` | `~$1.85` | `$2.38` | `$7.52` |
 | `gpt-6.1-sol` (`N=1` native `medium`, `12,288` cap) | `$1.000 / $5.000` | **`~$0.83`** *(`$0.066` on `dev-24`)* | `$9.43` *(assumes `6k` avg out)* | `$18.97` |
-| `20%` retry / in-flight contingency reserve | — | *(included in `$6.5–$9.5` range)* | `$3.12` | `$7.68` |
+| `20%` retry / in-flight contingency reserve | — | *(included in `$6.6–$10.0` range)* | `$3.16` | `$7.91` |
 | Prior reconciled cash spend (`pilot` + `dev-24`) | — | `$0.73` | `$0.73` | `$0.73` |
-| **Global Total (vs. `$50.00` hard cap)** | — | **`~$6.36`** *(realistic `$6.5–$9.5`)* | **`$19.46`** | **`$46.82 <= $50.00`** |
+| **Global Total (vs. `$50.00` hard cap)** | — | **`~$6.53–$6.86`** *(realistic `$6.6–$10.0`)* | **`$19.66`** | **`$48.22 <= $50.00`** |
 
-- **Operational honesty**: `Max-Cap Base + 20%` (`$46.82`) is a conditional projection assuming no multi-retry ambiguous timeouts; `AtomicBudgetLedger` enforces `$50.00` strictly at runtime (with dead-PID stale lock/reservation recovery). Non-API costs (~5.5% OpenRouter card top-up fee, ~1–4 local Docker CPU-hours, ~3–5 human hours for Tier-2 coding) are tracked separately.
+- **Operational honesty**: `Max-Cap Base + 20%` (`$48.22`) is a conditional projection assuming no multi-retry ambiguous timeouts; `AtomicBudgetLedger` enforces `$50.00` strictly at runtime (with dead-PID stale lock/reservation recovery). Non-API costs (~5.5% OpenRouter card fee + applicable VAT, ~1–4 local Docker CPU-hours, ~3–5 human hours for Tier-2 coding) are tracked separately.
 
-### 3.2 Optional Pre-Launch Add-Ons (Decide Explicitly Before Launch)
+### 3.2 Add-On Status (Approved vs. Optional Pre-Launch)
 
-Both optional add-ons fit cleanly inside the `$50.00` global ceiling without changing `C1`/`C2` confirmatory power:
-1. **Optional Add-On A — Sequential Iterative Repair & Reward-Hacking Audit on `qwen3.5-9b`**:
-   - Flip `enable_repair_ablation: true` on `qwen3.5-9b` only (`configs/exp_core_300.yaml:52`) and run `nlp-eval repair` before `evaluate-heldout`.
-   - Cost impact: **`+$0.80–$1.50`** empirical cash (`+$2.02` max-cap+20% → `$48.84 <= $50.00`).
+1. **Add-On A — Sequential Iterative Repair & Reward-Hacking Audit on `qwen3.5-9b` — ENABLED in `configs/exp_core_300.yaml`**:
+   - `enable_repair_ablation: true` on `qwen3.5-9b`; run `nlp-eval repair` before `evaluate-heldout` and `nlp-eval select --budgets 1,2,3,4,5,8,16`.
+   - Cost impact: **`+$0.17–$0.50`** empirical cash (`+$0.20` conservative preflight; `+$1.40` max-cap+20% → `$48.22 <= $50.00`).
    - Value: Directly compares *parallel Best-of-N voting* vs. *sequential test-driven mutation* at matched attempt budgets `B ∈ {1..5}` and activates the implemented Tier-1.5 AST reward-hacking / hardcoding audit (`reward_hacking.py`).
-2. **Optional Add-On B — Remove Tier-1 Quantization Confound (`nemotron-3.5-super-vl` → `bf16`)**:
-   - Switch `nemotron-3.5-super-vl` from `darkbloom/nvfp4` (`$0.06/$0.35`) to `crusoe/bf16` (`$0.10/$0.40`, live `status=0` on `2026-12-05`) so both Tier-1 models (`qwen3.5-9b` and `nemotron-3.5-super-vl`) run in `bf16`.
-   - Cost impact: **`+$0.40–$0.60`** empirical cash (`+$1.15` max-cap+20% → `$47.97 <= $50.00`). Requires a quick `dev-24` delta verification (`~$0.05`) on `crusoe/bf16` before `Core-300`.
+2. **Optional Add-On B — Remove Tier-1 Quantization Confound (`nemotron-3.5-super-vl` → `bf16`) — NOT ENABLED (Deferred)**:
+   - Optional future switch of `nemotron-3.5-super-vl` from `darkbloom/nvfp4` (`$0.06/$0.35`) to `crusoe/bf16` (`$0.10/$0.40`, live `status=0` on `2026-12-05`) so both Tier-1 models run in `bf16`.
+   - Cost impact if later enabled on top of Add-On A: **`+$0.40–$0.60`** empirical cash (`+$1.15` max-cap+20% → `$49.37 <= $50.00`), plus a `~$0.05` `dev-24` delta verification on `crusoe/bf16`.
 
 ---
 
 ## 4. Scope Boundaries: Preserved Core vs. Deferred Expansions
 
-| Preserved in `$50` `Core-300` Variant A | Deferred / Optional (Code & Docs Preserved in Repo) |
+| Preserved in `$50` `Core-300` Variant A (+ Add-On A) | Deferred / Optional (Code & Docs Preserved in Repo) |
 | --- | --- |
 | 4 modern 2026 open-weight models (`qwen3.5-9b`, `nemotron-3.5-super-vl`, `gemma-4-31b-it`, `tencent-hy3`) at `N=1` greedy + `N=16` pool + `2` self-tests | Legacy 11-model ladder (`granite-4.2-8b`, `nemotron-3.5-lightning`, `qwen3.5-27b`, `llama-3.3-70b`, `nemotron-3-ultra-550b`, OpenCode Go quota models) |
 | 1 operational frontier reference (`gpt-6.1-sol`, `N=1` native `medium`, `12k` cap) | Multiple frontier baselines (`Claude Opus 5.5`, `Gemini 4 Neon`, `Qwen4-Max`) |
-| Offline `N ∈ {1, 2, 4, 8, 16}` curves + `codet_sqrt` primary (`pass_count`/`mbr_exec` offline) | Sequential iterative **Repair Trajectories** & Tier-1.5 reward-hacking audit *(available as Optional Add-On A above)* |
+| Offline `N ∈ {1, 2, 3, 4, 5, 8, 16}` curves + `codet_sqrt` primary (`pass_count`/`mbr_exec` offline) | Multi-model repair sweeps across all 4 open models (`enable_repair_ablation` on secondary models) |
+| Sequential iterative **Repair Trajectories** (`B ∈ {1..5}`, 2 regimes) & Tier-1.5 AST reward-hacking audit on primary small model `qwen3.5-9b` | `crusoe/bf16` quantization ablation on `nemotron-3.5-super-vl` *(Optional Add-On B)* |
 | Stratified 3-regime `300` confirmatory (`60/120/120`) + `24` dev tasks (`1` variant/task, `R=1`) | Paired `Instruct+Complete` duplication on BCB-Hard; `R=3/5` multi-seed full sweeps; `120×3` calibration split |
-| Tier-1 automated taxonomy + `60`-case blinded manual Tier-2 audit (`$0` API) | Paid LLM-as-a-judge semantic scaling |
+| Tier-1 automated taxonomy + Tier-1.5 reward-hacking audit + `60`-case blinded manual Tier-2 audit (`$0` API) | Paid LLM-as-a-judge semantic scaling |
 | Non-thinking small models vs. native frontier `N=1` | Internal `LiveCodeBench` thinking ablations (`enable_thinking_ablation`) |
 
 ---
@@ -174,14 +178,14 @@ uv run nlp-eval generate --config configs/exp_core_300.yaml --subset full --max-
 # 3. Paid self-test generation (4 open models x 2 calls x 300 = 2,400 calls):
 uv run nlp-eval generate-tests --config configs/exp_core_300.yaml --subset full --max-concurrency 20
 
-# 4. Local Docker selection matrix ($0, requires Docker Desktop running):
+# 4. Local Docker selection matrix ($0, requires Docker daemon running):
 uv run nlp-eval run-selection-matrix --config configs/exp_core_300.yaml
 
-# 4b. ONLY if Optional Add-On A (enable_repair_ablation: true on qwen3.5-9b) is enabled:
-# uv run nlp-eval repair --config configs/exp_core_300.yaml
+# 4b. Paid sequential iterative repair ablation on qwen3.5-9b (Add-On A, B=1..5, 2 regimes):
+uv run nlp-eval repair --config configs/exp_core_300.yaml
 
-# 5. Offline selection decisions ($0):
-uv run nlp-eval select --config configs/exp_core_300.yaml --budgets 1,2,4,8,16 --subsamples 200
+# 5. Offline selection decisions ($0; includes N=3,5 for matched-budget repair comparison):
+uv run nlp-eval select --config configs/exp_core_300.yaml --budgets 1,2,3,4,5,8,16 --subsamples 200
 
 # 6. Post-hoc isolated Docker held-out evaluation ($0, strictly after step 5):
 uv run nlp-eval evaluate-heldout --config configs/exp_core_300.yaml

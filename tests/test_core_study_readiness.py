@@ -446,6 +446,8 @@ def test_disjoint_dev24_and_core300_configs_validate_and_project_under_50_usd() 
     core_cfg = load_experiment_config(Path("configs/exp_core_300.yaml"))
     assert dev_cfg.budget.hard_cap_usd == 50.0
     assert core_cfg.budget.hard_cap_usd == 50.0
+    assert dev_cfg.models[0].enable_repair_ablation is False
+    assert core_cfg.models[0].enable_repair_ablation is True
     assert [m.model_id for m in core_cfg.models] == [
         "qwen3.5-9b",
         "nemotron-3.5-super-vl",
@@ -540,11 +542,15 @@ def test_disjoint_dev24_and_core300_configs_validate_and_project_under_50_usd() 
             thinking_compliance="not_applicable",
         ),
     ]
+    locked_core = [
+        locked[0].model_copy(update={"enable_repair_ablation": True}),
+        *locked[1:],
+    ]
     _, dev_exp, dev_wc = project_experiment_budget(dev_cfg, locked, prior_cash_usd=0.25354573)
-    _, core_exp, core_wc = project_experiment_budget(core_cfg, locked, prior_cash_usd=0.4032)
+    _, core_exp, core_wc = project_experiment_budget(core_cfg, locked_core, prior_cash_usd=0.731)
     assert dev_wc < 4.50
     assert core_exp < 22.0
-    assert core_wc < 47.0
+    assert core_wc < 49.0
 
 
 def test_exclude_task_ids_and_exclude_manifest_paths_enforce_disjoint_splits(

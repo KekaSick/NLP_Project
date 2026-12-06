@@ -1,0 +1,112 @@
+# Exploratory Follow-Up: LiveCodeBench Thinking Ablation (4 Open-Weight Models, N=1, 12k Cap)
+# Isolates model capacity vs. test-time serial reasoning on the exact 120 frozen LiveCodeBench
+# tasks from Core-300 (strictly isolated in runs/exp-lcb-thinking-2026/; never mutates Core-300).
+# Budget: 4 open models x 120 LCB tasks = 480 calls; empirical ~$0.60-$1.00, worst-case ~$2.40.
+
+experiment_id: exp-lcb-thinking-2026
+seed: 2026
+runs_dir: runs
+subset_mode: full
+
+budget:
+  hard_cap_usd: 15.0
+  prior_spend_ledger_paths:
+    - runs/exp-main-2026/cost_ledger.jsonl
+    - runs/exp-dev-24-2026/cost_ledger.jsonl
+    - runs/exp-core-300-2026/cost_ledger.jsonl
+  max_input_tokens_code_gen: 1800
+  max_input_tokens_repair: 3000
+  max_repair_feedback_tokens: 400
+  max_output_tokens: 2048
+  max_output_tokens_thinking: 12288
+  max_retries: 3
+
+gateways:
+  openrouter:
+    kind: openrouter
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    timeout_seconds: 240.0
+
+models:
+  - model_id: qwen3.5-9b
+    role: small_primary
+    architecture_type: dense
+    gateway: openrouter
+    model_slug: qwen/qwen3.5-9b
+    endpoint_pin: deepinfra/bf16/flex
+    quantization_pin: bf16
+    reasoning_mode: none
+    max_output_tokens: 2048
+    pool_size: 1
+    total_params: 9653104368
+    non_embedding_active_params: 7170000000
+    enable_thinking_ablation: true
+    enable_repair_ablation: false
+
+  - model_id: nemotron-3.5-super-vl
+    role: small_secondary
+    architecture_type: moe
+    gateway: openrouter
+    model_slug: nvidia/nemotron-3.5-super-vl
+    endpoint_pin: deepinfra/fp4
+    quantization_pin: fp4
+    reasoning_mode: none
+    max_output_tokens: 2048
+    pool_size: 1
+    total_params: 120000000000
+    non_embedding_active_params: 12000000000
+    enable_thinking_ablation: true
+    enable_repair_ablation: false
+
+  - model_id: gemma-4-31b-it
+    role: small_secondary
+    architecture_type: dense
+    gateway: openrouter
+    model_slug: google/gemma-4-31b-it
+    endpoint_pin: coreweave/fp4
+    quantization_pin: fp4
+    reasoning_mode: none
+    max_output_tokens: 2048
+    pool_size: 1
+    total_params: 31270000000
+    non_embedding_active_params: 29900000000
+    enable_thinking_ablation: true
+    enable_repair_ablation: false
+
+  - model_id: tencent-hy3
+    role: small_secondary
+    architecture_type: moe
+    gateway: openrouter
+    model_slug: tencent/hy3
+    endpoint_pin: tencent/fp8
+    quantization_pin: fp8
+    reasoning_mode: none
+    max_output_tokens: 2048
+    pool_size: 1
+    supports_top_p: false
+    total_params: 295000000000
+    non_embedding_active_params: 21000000000
+    enable_thinking_ablation: true
+    enable_repair_ablation: false
+
+benchmarks:
+  humaneval_plus_count: 1
+  bigcodebench_hard_paired_tasks: 1
+  bigcodebench_hard_variants:
+    - complete
+  livecodebench_per_difficulty: 40
+  livecodebench_release: release_v6
+
+docker:
+  memory_limit: 4g
+  cpus: 2.0
+  pids_limit: 256
+  per_test_timeout_seconds: 10.0
+  tmpfs_size: 512m
+  require_pinned_digests: true
+  images:
+    default: python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+    selection: python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+    evalplus: python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+    bigcodebench: bigcodebench/bigcodebench-evaluate@sha256:a3cd34ec3840a49d6b7afb240f4bdd47c350bc5991043fd0a91773830f7cd405

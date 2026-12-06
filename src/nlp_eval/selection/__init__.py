@@ -7,6 +7,7 @@ from nlp_eval.selection.policies import (
     DEFAULT_BUDGETS,
     PolicyOutcome,
     run_offline_selection,
+    run_offline_selection_streaming,
     select_with_policy,
 )
 
@@ -17,6 +18,7 @@ __all__ = [
     "PolicyOutcome",
     "build_selection_sandbox_request",
     "run_offline_selection",
+    "run_offline_selection_streaming",
     "run_selection_matrix",
     "select_with_policy",
 ]

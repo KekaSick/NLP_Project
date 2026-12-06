@@ -41,10 +41,33 @@ def read_json(path: Path, model_cls: type[T]) -> T:
 
 
 def write_jsonl_atomic(path: Path, records: Iterable[BaseModel]) -> None:
-    """Atomically write an iterable of Pydantic models as UTF-8 JSONL."""
-    lines = [record.model_dump_json() for record in records]
-    payload = ("\n".join(lines) + "\n") if lines else ""
-    _atomic_write_text(path, payload)
+    """Atomically write an iterable of Pydantic models as UTF-8 JSONL (streaming)."""
+    write_jsonl_lines_atomic(path, (record.model_dump_json() for record in records))
+
+
+def write_jsonl_lines_atomic(path: Path, lines: Iterable[str]) -> int:
+    """Atomically stream pre-serialized JSONL lines to disk without buffering in RAM."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+    )
+    tmp_path = Path(tmp_name)
+    count = 0
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            for line in lines:
+                handle.write(line)
+                handle.write("\n")
+                count += 1
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+        return count
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def append_jsonl(path: Path, record: BaseModel) -> None:

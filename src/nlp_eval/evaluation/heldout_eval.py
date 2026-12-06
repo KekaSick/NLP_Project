@@ -98,6 +98,14 @@ def _lcb_functional_harness(entry_point: str, cases: list[dict[str, Any]]) -> st
         "        return json.loads(line)\n"
         "    except Exception:\n"
         "        return line\n"
+        "def _eq_strict(a, b):\n"
+        "    if isinstance(a, bool) or isinstance(b, bool):\n"
+        "        return type(a) is type(b) and a == b\n"
+        "    if type(a) is type(b) and isinstance(a, (list, tuple)):\n"
+        "        return len(a) == len(b) and all(_eq_strict(x, y) for x, y in zip(a, b))\n"
+        "    if isinstance(a, dict) and isinstance(b, dict):\n"
+        "        return a.keys() == b.keys() and all(_eq_strict(a[k], b[k]) for k in a)\n"
+        "    return a == b\n"
         f"_fn = locals().get({entry_point!r})\n"
         "if _fn is None and 'Solution' in locals():\n"
         f"    _fn = getattr(Solution(), {entry_point!r})\n"
@@ -106,7 +114,7 @@ def _lcb_functional_harness(entry_point: str, cases: list[dict[str, Any]]) -> st
         "    _args = [_parse_arg(ln) for ln in _lines]\n"
         "    _exp = _parse_arg(str(_case['output']).strip())\n"
         "    _act = _fn(*_args)\n"
-        "    assert _act == _exp, f'Private case #{_idx}: {_act!r} != {_exp!r}'\n"
+        "    assert _eq_strict(_act, _exp), f'Private case #{_idx}: {_act!r} != {_exp!r}'\n"
     )
 
 
@@ -140,6 +148,7 @@ def _build_eval_requests(
         test_code: str = "",
         stdin_data: str | None = None,
         expected_stdout: str | None = None,
+        timeout_seconds: float | None = None,
     ) -> SandboxRequest:
         return SandboxRequest(
             image_ref=image_ref,
@@ -148,7 +157,9 @@ def _build_eval_requests(
             test_code=test_code,
             stdin_data=stdin_data,
             expected_stdout=expected_stdout,
-            timeout_seconds=dk.per_test_timeout_seconds,
+            timeout_seconds=(
+                timeout_seconds if timeout_seconds is not None else dk.per_test_timeout_seconds
+            ),
             memory_limit=dk.memory_limit,
             cpus=dk.cpus,
             pids_limit=dk.pids_limit,
@@ -161,6 +172,9 @@ def _build_eval_requests(
         canonical = held_task.humaneval_canonical_solution or ""
         base_inputs = held_task.humaneval_base_input or []
         plus_inputs = held_task.humaneval_plus_input or []
+        plus_suite_timeout = max(
+            dk.per_test_timeout_seconds, min(60.0, dk.per_test_timeout_seconds * 3.0)
+        )
         reqs: list[tuple[str, SandboxRequest]] = [
             (
                 "base",
@@ -186,7 +200,8 @@ def _build_eval_requests(
                             canonical,
                             plus_inputs,
                             atol=held_task.humaneval_atol,
-                        )
+                        ),
+                        timeout_seconds=plus_suite_timeout,
                     ),
                 )
             )
@@ -260,14 +275,16 @@ def _execute_heldout_requests(
         return (
             None,
             None,
-            True,
+            False,
             SandboxResult(
-                status="pass",
-                exception_type=None,
-                stderr_tail="",
-                normalized_output="",
+                status="infra_error",
+                exception_type="EmptyHeldOutSuiteError",
+                stderr_tail=(
+                    f"Held-out suite for {held_task.task_instance_id} has zero test cases"
+                ),
+                normalized_output=None,
                 duration_ms=0,
-                container_exit_code=0,
+                container_exit_code=-1,
             ),
         )
     reqs = [req for _, req in tagged_reqs]

@@ -41,7 +41,12 @@ from nlp_eval.schemas import (
     SandboxResult,
     SelectionDecisionRecord,
 )
-from nlp_eval.selection import run_offline_selection, run_selection_matrix
+from nlp_eval.selection import (
+    run_offline_selection,
+    run_offline_selection_streaming,
+    run_selection_matrix,
+)
+from nlp_eval.storage import read_jsonl
 
 HEX64 = "a" * 64
 IMG_PIN = f"python@sha256:{HEX64}"
@@ -439,7 +444,18 @@ async def test_end_to_end_zero_dollar_dry_run_all_nine_stages(
     await run_generate_tests(cfg, subset="full", attempts_per_task=2)
     run_selection_matrix(cfg, sandbox_runner=local_sandbox, image_ref=IMG_PIN)
     await run_repair(cfg, max_turns=2, sandbox_runner=local_sandbox, image_ref=IMG_PIN)
-    run_offline_selection(cfg, budgets=(1, 2, 4), b_sub=10)
+    in_mem_decisions = run_offline_selection(cfg, budgets=(1, 2, 4), b_sub=10)
+    in_mem_dump = [d.model_dump(mode="json") for d in in_mem_decisions]
+    streamed_count = run_offline_selection_streaming(cfg, budgets=(1, 2, 4), b_sub=10)
+    assert streamed_count == len(in_mem_decisions)
+    streamed_dump = [
+        d.model_dump(mode="json")
+        for d in read_jsonl(
+            runs_dir / cfg.experiment_id / "selection_decisions.jsonl",
+            SelectionDecisionRecord,
+        )
+    ]
+    assert streamed_dump == in_mem_dump
     run_heldout_evaluation(cfg, sandbox_runner=local_sandbox, image_ref=IMG_PIN)
     artifacts = run_analysis(cfg, b_tasks=50, tier2_target_count=10)
 

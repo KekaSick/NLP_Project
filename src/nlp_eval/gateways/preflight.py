@@ -350,12 +350,29 @@ async def run_preflight(
         cat_entry = dict(catalog[spec.model_slug])
         adapter = adapters[spec.gateway]
         if gw_cfg.kind == "openrouter" and spec.endpoint_pin:
-            ep_entry = await adapter.fetch_openrouter_endpoint(spec.model_slug, spec.endpoint_pin)
+            ep_entry, ep_status, avail_tags = await adapter.fetch_openrouter_endpoint_detailed(
+                spec.model_slug, spec.endpoint_pin
+            )
             if ep_entry is not None:
                 if ep_entry.get("pricing"):
                     cat_entry["pricing"] = ep_entry["pricing"]
                 if ep_entry.get("supported_parameters") is not None:
                     cat_entry["supported_parameters"] = ep_entry["supported_parameters"]
+            elif ep_status == 200:
+                sample_tags = ", ".join(avail_tags[:8]) or "<none>"
+                raise ValueError(
+                    f"Pinned OpenRouter endpoint {spec.endpoint_pin!r} not found for "
+                    f"{spec.model_slug!r} (available: {sample_tags})"
+                )
+            else:
+                is_local_mock = any(
+                    host in gw_cfg.base_url.lower() for host in ("127.0.0.1", "localhost")
+                )
+                if not (is_local_mock and ep_status == 404):
+                    raise ValueError(
+                        f"Failed to verify OpenRouter endpoint pin {spec.endpoint_pin!r} "
+                        f"for {spec.model_slug!r} (HTTP {ep_status})"
+                    )
         in_rate, out_rate = _parse_catalog_rates(cat_entry, spec)
         proto, api_base, supports_reasoning, off_mode = _detect_protocol_and_reasoning(
             cat_entry, spec, gw_cfg.kind

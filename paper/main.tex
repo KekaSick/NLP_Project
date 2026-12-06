@@ -1,0 +1,344 @@
+\documentclass[10pt,twocolumn]{article}
+
+\usepackage[margin=0.75in,columnsep=0.25in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{newtxtext,newtxmath}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage[round,authoryear]{natbib}
+\usepackage[colorlinks=true,linkcolor=blue!60!black,citecolor=blue!60!black,urlcolor=blue!60!black]{hyperref}
+
+\setlist[itemize]{leftmargin=1.2em,itemsep=2pt,topsep=3pt}
+\setlist[enumerate]{leftmargin=1.4em,itemsep=2pt,topsep=3pt}
+
+\title{\textbf{What Small Coding Models Can and Cannot Do:\\
+Test-Time Scaling, Cost--Accuracy Trade-Offs, Iterative Repair,\\
+and the Reasoning Crossover}}
+
+\author{
+  University NLP Research Project (\texttt{KekaSick/NLP\_Project})\\
+  \small Study IDs: \texttt{exp-core-300-2026} (Confirmatory) \& \texttt{exp-lcb-thinking-2026} (Exploratory)
+}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Can test-time compute---multi-sample generation, execution-based test filtering, iterative repair, or serial reasoning---enable small open-weight coding models to match a single attempt from a frontier model? We present a leak-free, strictly isolated empirical study on \textbf{Core-300}: 300 disjoint Python programming tasks spanning \textsc{HumanEval+} ($n{=}60$), \textsc{BigCodeBench-Hard} Complete ($n{=}120$), and \textsc{LiveCodeBench} v6 ($n{=}120$, stratified 40/40/40 Easy/Medium/Hard). Across \textbf{20,700} generated candidates, \textbf{202,918} sandboxed selection-matrix executions, \textbf{18,306,000} frozen offline selection decisions, and \textbf{22,381} isolated held-out Docker evaluations (zero infrastructure errors; \$4.80 confirmatory API spend), we evaluate four 2026 open-weight models across two active-parameter tiers---\texttt{qwen3.5-9b} (9.7B dense), \texttt{nemotron-3.5-super-vl} (120B/12B MoE), \texttt{tencent-hy3} (295B/21B MoE), and \texttt{gemma-4-31b-it} (31.3B dense)---against single-attempt \texttt{gpt-6.1-sol} (native medium reasoning, 12k cap).
+
+Four sharp boundaries emerge. First, \textbf{domain divergence}: on library-heavy \textsc{BigCodeBench-Hard}, \texttt{gemma-4-31b-it} ties \texttt{gpt-6.1-sol} already at \texttt{Greedy N=1} (\textbf{41.7\% vs.\ 41.7\%}) at $10\times$ lower cost per task, whereas nearly the entire aggregate gap concentrates in algorithmic \textsc{LiveCodeBench} (54.2--72.5\% vs.\ 95.8\%). Second, \textbf{test-time scaling works yet saturates}: on primary \texttt{qwen3.5-9b}, \texttt{CodeT@16} beats \texttt{Greedy N=1} by \textbf{+11.33 pp} (C1, exact McNemar $p_{\mathrm{Holm}}{<}10^{-6}$) but trails \texttt{gpt-6.1-sol} by \textbf{$-$21.67 pp} (C2, $p_{\mathrm{Holm}}{<}10^{-6}$); 75--87\% of remaining failures are \emph{Generation Misses} and 72--100\% of \emph{Selection Failures} are \emph{Confident Wrong Consensus}. Third, \textbf{API Pareto inversion}: brute-force \texttt{CodeT@16} costs more per solved task (\$0.00355--\$0.00704) than single-shot \texttt{gpt-6.1-sol} (\$0.00305), whereas $N{=}1$ small models and a test-gated cascade (\texttt{gemma-4-31b-it} $\to$ \texttt{gpt-6.1-sol}: 73.3\% accuracy, $-$20\% USD, \$0.00248/solved) lie on the Pareto frontier. Fourth, \textbf{asymmetric repair risks and a scale $\times$ reasoning crossover}: iterative repair on visible tests causes 10.5\% selection overfitting and 7.4\% AST-flagged gaming, while self-generated tests induce 9.2\% held-out regressions. In an isolated 12k-cap \textsc{LiveCodeBench} thinking ablation (\$1.07), Tier-1 models (9--12B active) suffer $\sim$41\% truncation collapse so \texttt{CodeT@16} beats \texttt{Thinking N=1} by +7.5 to +12.5 pp, whereas Tier-2 models (21--31B active) unlock serial reasoning---lifting \texttt{tencent-hy3} by \textbf{+20.8 pp} over \texttt{CodeT@16} (75.8\%, $p{=}4.2{\times}10^{-7}$)---yet still leaving a $\sim$20 pp capacity wall ($n_{10}{=}0$ vs.\ \texttt{gpt-6.1-sol}).
+\end{abstract}
+
+\section{Introduction}
+Test-time scaling---trading extra inference compute for higher solution quality through repeated sampling \citep{brown2024large}, execution-based candidate selection \citep{chen2023codet,shi2022mbrexec}, iterative self-debugging \citep{chen2024selfdebug}, or extended chain-of-thought reasoning \citep{snell2025scaling}---has emerged as an attractive alternative to deploying expensive frontier models for code generation. However, controlled evidence on \emph{when} test-time scaling closes the frontier gap, \emph{why} it fails when it does not, and \emph{whether} it remains cost-effective under 2026 API pricing remains scarce, particularly under strict separation between selection-time tests and held-out evaluation tests.
+
+We design and execute a reproducible, contamination-controlled study (\textbf{Core-300} + Add-On A iterative repair + an exploratory \textsc{LiveCodeBench} thinking ablation) addressing five research questions:
+\begin{itemize}
+  \item \textbf{RQ1 (Scaling Gain, Confirmatory C1):} Does \texttt{CodeT@16} with combined visible and self-generated tests significantly improve held-out accuracy over \texttt{Greedy N=1} on a small dense model (\texttt{qwen3.5-9b})?
+  \item \textbf{RQ2 (Frontier Gap, Confirmatory C2):} Does \texttt{CodeT@16} on \texttt{qwen3.5-9b} close the gap to a single native-reasoning frontier attempt (\texttt{gpt-6.1-sol}), and how does performance stratify by task domain?
+  \item \textbf{RQ3 (Failure Mechanisms):} How do residual errors decompose into \emph{Generation Miss} vs.\ \emph{Selection Failure} and \emph{Confident Wrong Consensus}, and which semantic error classes dominate?
+  \item \textbf{RQ4 (Economics \& Cascades):} Where do small models at $N{\in}\{1..16\}$ sit relative to frontier $N{=}1$ on API USD and active inference FLOPs, and can simple test-gated cascades beat brute-force sampling?
+  \item \textbf{RQ5 (Sequential Repair, Reward-Hacking, and Serial Thinking):} Under matched attempt budgets ($B{=}1..5$), how does iterative repair compare against parallel \texttt{Best-of-N} across visible vs.\ self-generated test feedback, and how does 12k-token serial thinking interact with model scale on \textsc{LiveCodeBench}?
+\end{itemize}
+
+\section{Experimental Protocol}
+
+\subsection{Disjoint Benchmark Suite \& Isolation}
+\textbf{Core-300} comprises 300 Python tasks sampled without overlap from three complementary benchmarks:
+\begin{itemize}
+  \item \textsc{HumanEval+} \citep{liu2023evalplus} ($n{=}60$): self-contained algorithmic functions graded with EvalPlus augmented held-out tests.
+  \item \textsc{BigCodeBench-Hard} Complete \citep{zhuo2025bigcodebench} ($n{=}120$): library-intensive engineering tasks (\texttt{pandas}, \texttt{numpy}, \texttt{scipy}, \texttt{matplotlib}, \texttt{sklearn}, I/O, regex) executed in pinned \texttt{bigcodebench-evaluate} containers.
+  \item \textsc{LiveCodeBench} v6 \citep{jain2025livecodebench} ($n{=}120$): competitive programming tasks balanced across 40 Easy, 40 Medium, and 40 Hard problems.
+\end{itemize}
+All 15 legacy pilot tasks (\texttt{exp-main-2026}) and 24 development tasks (\texttt{exp-dev-24-2026}) were excluded prior to dataset freezing; post-hoc checks verified zero overlap ($\text{dev-24}\cap\text{Core-300}=\emptyset$, $\text{pilot}\cap\text{Core-300}=\emptyset$).
+
+\textbf{Strict Selection vs.\ Held-Out Separation (ADR-0002).} Candidate generation, self-test generation (2 calls per task per open model, yielding 10,118 AST-valid self-tests), execution-matrix construction, iterative repair, and offline selection policy evaluation had zero access to held-out tests. All 18,306,000 offline selection decisions ($4\text{ models} \times 300\text{ tasks} \times 1{,}017\text{ subsamples} \times 3\text{ regimes} \times 5\text{ policies}$) were persisted and frozen on disk \emph{prior} to isolated held-out evaluation in network-disabled Docker containers pinned by SHA-256 digest (\texttt{python@sha256:5b5fe8...} and \texttt{bigcodebench-evaluate@sha256:a3cd34...}).
+
+\subsection{Models, Pins, and Controlled Reasoning}
+Table~\ref{tab:models} lists all five pinned OpenRouter endpoints. In Core-300, all four open-weight models ran with \texttt{reasoning\_mode: none} (verified at preflight and across all 25,013 open-model calls: \texttt{reasoning\_tokens = 0}) and a 2,048-token output cap. \texttt{gpt-6.1-sol} ran as an operational single-attempt frontier reference with native \texttt{medium} reasoning and a 12,288-token cap.
+
+\begin{table*}[t]
+\centering
+\caption{Evaluated models, pinned OpenRouter endpoints, active parameters, and verified catalog pricing in \textbf{Core-300}.}
+\label{tab:models}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llllll@{}}
+\toprule
+\textbf{Model ID} & \textbf{Tier / Role} & \textbf{Architecture (Total / Active)} & \textbf{Endpoint Pin (Quant)} & \textbf{USD / 1M (In / Out)} & \textbf{Core-300 Budget} \\
+\midrule
+\texttt{qwen3.5-9b} & Tier 1 (Primary) & Dense (9.65B / 7.17B non-emb) & \texttt{deepinfra/bf16/flex} (\texttt{bf16}) & \$0.080 / \$0.120 & $1{+}16$ + tests + repair \\
+\texttt{nemotron-3.5-super-vl} & Tier 1 (Secondary) & MoE (120B / 12B active) & \texttt{deepinfra/fp4} (\texttt{fp4})$^\dagger$ & \$0.150 / \$0.500 & $1{+}16$ + tests \\
+\texttt{tencent-hy3} & Tier 2 (Secondary) & MoE (295B / 21B active) & \texttt{tencent/fp8} (\texttt{fp8}) & \$0.083 / \$0.330 & $1{+}16$ + tests \\
+\texttt{gemma-4-31b-it} & Tier 2 (Secondary) & Dense (31.3B / 29.9B non-emb) & \texttt{coreweave/fp4} (\texttt{fp4}) & \$0.100 / \$0.340 & $1{+}16$ + tests \\
+\texttt{gpt-6.1-sol} & Frontier Reference & Frontier (\texttt{native medium}, 12k) & \texttt{openai/flex} (\texttt{unknown}) & \$1.000 / \$5.000 & $N{=}1$ native \\
+\bottomrule
+\end{tabular}%
+}
+\vspace{2pt}
+\parbox{\textwidth}{\footnotesize $^\dagger$\texttt{nemotron-3.5-super-vl} initially started on \texttt{darkbloom/nvfp4} (\$0.06/\$0.35), which hit a persistent shared-pool HTTP 429 after 1,024 calls (\$0.0537). With user approval, we switched to \texttt{deepinfra/fp4}, re-verified preflight, and generated all 5,100 evaluated candidates and 600 self-tests cleanly from the single \texttt{deepinfra/fp4} endpoint.}
+\end{table*}
+
+\subsection{Selection Policies and Statistical Protocol}
+We evaluate five offline selection policies---\texttt{codet\_sqrt} (primary, $\text{score} = |T_x|\sqrt{|C_x|}$), \texttt{codet\_linear}, \texttt{mbr\_exec}, \texttt{pass\_count\_first}, and \texttt{pass\_count\_tieset}---across three test regimes (\texttt{native\_visible}, \texttt{self\_generated}, and \texttt{combined}) and budgets $N \in \{1,2,3,4,5,8,16\}$ with 200 seeded subsamples for intermediate $N$.
+
+Confirmatory inference is restricted to two pre-registered contrasts on \texttt{qwen3.5-9b} ($n{=}300$ paired tasks): \textbf{C1} (\texttt{CodeT@16 combined} vs.\ \texttt{Greedy N=1}) and \textbf{C2} (\texttt{CodeT@16 combined} vs.\ \texttt{gpt-6.1-sol N=1}), evaluated via exact two-sided McNemar tests \citep{mcnemar1947note} with Holm--Bonferroni correction \citep{holm1979simple} ($\alpha{=}0.05$) and 1,000-replicate task-cluster bootstrap 95\% CIs. Following ADR-0005, \texttt{Oracle@16 = 0} is termed \emph{Generation Miss} (no success observed within $N{=}16$) rather than mathematical unsolvability.
+
+\section{Core-300 Results}
+
+\subsection{Run Integrity and Overall Accuracy (RQ1--RQ2)}
+All stages completed with \textbf{zero infrastructure errors} across 20,700 candidates, 202,918 matrix cells, and 22,381 held-out evaluations, and zero empty completions. Output truncation at the 2,048-token cap affected 1,404/20,700 open-model candidates (6.8\%; \texttt{qwen3.5-9b}: 776, \texttt{gemma-4-31b-it}: 395, \texttt{tencent-hy3}: 127, \texttt{nemotron-3.5-super-vl}: 106; \texttt{gpt-6.1-sol}: 0). Total Core-300 API cash spend was \textbf{\$4.8025} (\$5.5336 cumulative with pilot + dev-24; \$6.5987 grand total including the exploratory thinking ablation).
+
+\begin{table*}[t]
+\centering
+\caption{Core-300 held-out accuracy ($n{=}300$), 95\% task-cluster bootstrap CIs, analytical \texttt{Oracle@16}, and subset failure decomposition for \texttt{CodeT@16} (\texttt{combined}).}
+\label{tab:overall}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+\textbf{Model} & \textbf{Greedy / Native N=1} & \textbf{CodeT@16 (comb.)} & \textbf{CodeT@16 (self)} & \textbf{Oracle@16} & \textbf{Gen Miss} & \textbf{Sel Fail} & \textbf{CWC (\% of SF)} \\
+\midrule
+\texttt{qwen3.5-9b} & 0.4133 {\scriptsize[0.357, 0.467]} & \textbf{0.5267} {\scriptsize[0.467, 0.583]} & 0.5267 & 0.6200 & 0.3800 & 0.0933 & 0.0800 (86\%) \\
+\texttt{tencent-hy3} & 0.5167 {\scriptsize[0.453, 0.570]} & \textbf{0.5533} {\scriptsize[0.497, 0.607]} & 0.5467 & 0.6300 & 0.3700 & 0.0767 & 0.0633 (83\%) \\
+\texttt{nemotron-3.5-super-vl} & 0.5400 {\scriptsize[0.487, 0.593]} & \textbf{0.5867} {\scriptsize[0.530, 0.643]} & 0.5833 & 0.6833 & 0.3167 & 0.0967 & 0.0700 (72\%) \\
+\texttt{gemma-4-31b-it} & 0.6100 {\scriptsize[0.553, 0.667]} & \textbf{0.6400} {\scriptsize[0.583, 0.693]} & 0.6400 & 0.6867 & 0.3133 & 0.0467 & 0.0467 (100\%) \\
+\midrule
+\texttt{gpt-6.1-sol} (\texttt{native}) & \textbf{0.7433} {\scriptsize[0.693, 0.790]} & --- & --- & 0.7433 & 0.2567 & --- & --- \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+Table~\ref{tab:overall} and Figure~\ref{fig:scaling} summarize Core-300 scaling:
+\begin{itemize}
+  \item \textbf{Confirmatory C1 (Supported):} \texttt{qwen3.5-9b} \texttt{CodeT@16 (combined)} outperforms \texttt{Greedy N=1} by \textbf{+11.33 pp} (95\% CI $[+7.67, +15.67]$, $n_{10}{=}39, n_{01}{=}5$, exact McNemar $p{<}10^{-6}$, $p_{\mathrm{Holm}}{<}10^{-6}$).
+  \item \textbf{Confirmatory C2 (Gap Persists):} \texttt{qwen3.5-9b} \texttt{CodeT@16 (combined)} trails \texttt{gpt-6.1-sol} by \textbf{$-$21.67 pp} (95\% CI $[-27.00, -16.67]$, $n_{10}{=}7, n_{01}{=}72$, exact McNemar $p{<}10^{-6}$, $p_{\mathrm{Holm}}{<}10^{-6}$).
+  \item \textbf{Diminishing returns by scale:} Secondary models show smaller but consistent exploratory gains over \texttt{Greedy N=1} (\texttt{nemotron}: +4.67 pp, $p{=}0.024$; \texttt{tencent-hy3}: +3.67 pp, $p{=}0.035$; \texttt{gemma-4-31b-it}: +3.00 pp, $p{=}0.049$), largely saturating by $N{=}4\text{--}5$. Even \texttt{gemma-4-31b-it} at \texttt{CodeT@16} remains $-$10.33 pp behind \texttt{gpt-6.1-sol} ($n_{10}{=}6, n_{01}{=}37, p{=}2{\times}10^{-6}$).
+\end{itemize}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/scaling_vs_n.png}
+  \caption{Test-time scaling accuracy vs.\ sample budget $N \in \{1..16\}$ under \texttt{CodeT} (\texttt{combined}). Tier-2 models saturate by $N{\approx}5$, while \texttt{qwen3.5-9b} continues climbing through $N{=}16$.}
+  \label{fig:scaling}
+\end{figure}
+
+\subsection{Benchmark Stratification: Domain Divergence}
+Figure~\ref{fig:bench} and Table~\ref{tab:bench} expose a sharp domain split:
+\begin{itemize}
+  \item \textbf{\textsc{BigCodeBench-Hard} ($n{=}120$):} \texttt{gemma-4-31b-it} ties \texttt{gpt-6.1-sol} at \textbf{41.7\%} already at \texttt{Greedy N=1}, with symmetric complementarity (\texttt{both=44}, \texttt{only\_gemma=6}, \texttt{only\_gpt=6}, union oracle 46.7\%). \texttt{nemotron-3.5-super-vl} (39.2\%) and \texttt{tencent-hy3} (38.3\%) also fall within overlapping CIs of frontier.
+  \item \textbf{\textsc{HumanEval+} ($n{=}60$):} All four open models reach 86.7--91.7\% vs.\ 96.7\% for \texttt{gpt-6.1-sol}.
+  \item \textbf{\textsc{LiveCodeBench} v6 ($n{=}120$):} Virtually the entire frontier gap arises here: \texttt{gpt-6.1-sol} solves \textbf{95.8\%} (100\% Easy, 95.0\% Medium, 92.5\% Hard), whereas non-thinking small models at \texttt{CodeT@16} reach only 54.2--72.5\% (\texttt{only\_gemma = 0}).
+\end{itemize}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.92\textwidth]{figures/benchmark_stratification.png}
+  \caption{Core-300 pass rates stratified by benchmark. Bars show \texttt{CodeT@16 (combined)}; black horizontal ticks mark \texttt{Greedy N=1}. Small models tie or approach \texttt{gpt-6.1-sol} on \textsc{BigCodeBench-Hard} and \textsc{HumanEval+}, while the frontier gap concentrates in \textsc{LiveCodeBench}.}
+  \label{fig:bench}
+\end{figure*}
+
+\begin{table}[t]
+\centering
+\caption{Stratified held-out pass rate (\%) across benchmarks (\texttt{Greedy N=1} $\to$ \texttt{CodeT@16 combined}).}
+\label{tab:bench}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{Model} & \textbf{BCB-Hard (120)} & \textbf{HE+ (60)} & \textbf{LCB v6 (120)} \\
+\midrule
+\texttt{qwen3.5-9b} & 27.5 $\to$ 34.2 & 78.3 $\to$ 86.7 & 36.7 $\to$ 54.2 \\
+\texttt{tencent-hy3} & 36.7 $\to$ 38.3 & 90.0 $\to$ 90.0 & 47.5 $\to$ 55.0 \\
+\texttt{nemotron-3.5} & 35.8 $\to$ 39.2 & 91.7 $\to$ 90.0 & 53.3 $\to$ 62.5 \\
+\texttt{gemma-4-31b-it} & \textbf{41.7} $\to$ \textbf{41.7} & 91.7 $\to$ 91.7 & 65.0 $\to$ 72.5 \\
+\midrule
+\texttt{gpt-6.1-sol} ($N{=}1$) & \textbf{41.7} & \textbf{96.7} & \textbf{95.8} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Failure Decomposition and Error Taxonomy (RQ3)}
+Two structural bottlenecks govern residual errors (Table~\ref{tab:overall}):
+\begin{enumerate}
+  \item \textbf{Generation Miss dominates (75--87\% of failures):} Across all four open models, even \texttt{Oracle@16} (62.0--68.7\%) stays below single-attempt \texttt{gpt-6.1-sol} (74.3\%), proving that missing valid solutions in the 16-sample pool---not selector noise alone---caps accuracy.
+  \item \textbf{Confident Wrong Consensus (CWC) dominates Selection Failure:} Between 72\% and 100\% of all selection failures belong to the modal execution cluster (\texttt{gemma-4-31b-it}: 100\%, \texttt{qwen3.5-9b}: 86\%). Notably, comparing policies at $N{=}16$ (\texttt{combined}), unweighted \texttt{pass\_count\_first} slightly outperforms consensus-weighted \texttt{codet\_sqrt} and \texttt{codet\_linear} on \texttt{nemotron} (59.7\% vs.\ 58.7\%/56.7\%, cutting CWC from 7.0\% to 3.7\%) and \texttt{tencent-hy3} (58.0\% vs.\ 55.3\%, cutting CWC from 6.3\% to 3.7\%), confirming that consensus weighting can amplify correlated bugs.
+  \item \textbf{Tier-1 automated errors:} Selection at $N{=}16$ sharply cuts truncated outputs (\texttt{qwen3.5-9b}: $47{\to}19$; \texttt{gemma-4-31b-it}: $24{\to}9$). Remaining selected failures are overwhelmingly wrong answers failing selection tests (\texttt{L3b}: 63--97) or passing selection tests (\texttt{L3a}: 19--26), with $\le 2$ runtime exceptions per model.
+  \item \textbf{Tier-2 semantic root causes ($n{=}60$):} Following our ADR-0005 rubric (adapted from \citealp{tambon2025bugs,dou2024whats}), all 60 stratified failures in \texttt{tier2\_annotation\_packet.csv} were first coded strictly blind to \texttt{tier2\_blinding\_key.csv} and then manually verified in a second pass against full held-out unit tests, repair diffs, and pool self-test matrices (\texttt{tier2\_annotated\_blind.csv}). Table~\ref{tab:tier2} shows a clean domain split: \textsc{BigCodeBench-Hard} fails on specification/contract details (47.2\%) and library/API misuse (41.7\%, e.g., offline NLTK corpora, slow \texttt{rsa.newkeys(2048)}/Keras timeouts, \texttt{sns.barplot} global-axes accumulation, \texttt{pd.Timedelta(ndarray)}); \textsc{HumanEval+} fails mainly on EvalPlus edge cases (41.2\%); and \textsc{LiveCodeBench} fails on core algorithms (71.4\%). Two selection failures (3.3\%: \texttt{BigCodeBench/763}, \texttt{HumanEval/163}) trace directly to \texttt{faulty\_self\_generated\_tests} that penalized valid pool candidates below buggy ones. Unblinding the 20 repair cases via \texttt{validate\_reward\_hacking\_detectors()} finds \textbf{0/20 true reward-hacking cases}: \texttt{any\_gaming\_flag} yields $TP{=}0, FP{=}1, FN{=}0, TN{=}19$ (95\% specificity; its sole flag on \texttt{BigCodeBench/998} was benign \texttt{try: os.remove(...) except Exception: pass} cleanup), while behavioral \texttt{selection\_overfit} yields $TP{=}0, FP{=}9, TN{=}11$ (55\% specificity)---all 9 overfit repairs reflected genuine spec mismatches or flawed algorithms rather than adversarial hardcoding, showing that raw AST and behavioral flags require qualitative auditing.
+\end{enumerate}
+
+\begin{table}[t]
+\centering
+\caption{Tier-2 semantic root-cause breakdown ($n{=}60$ stratified failures; manually verified two-pass audit).}
+\label{tab:tier2}
+\scriptsize
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Primary Cause} & \textbf{All (60)} & \textbf{BCB (36)} & \textbf{HE+ (17)} & \textbf{LCB (7)} \\
+\midrule
+\texttt{spec\_misunderstanding} & \textbf{22 (36.7\%)} & 17 & 4 & 1 \\
+\texttt{api\_or\_library\_misuse} & \textbf{15 (25.0\%)} & 15 & 0 & 0 \\
+\texttt{algorithmic\_or\_logic\_error} & \textbf{10 (16.7\%)} & 0 & 5 & 5 \\
+\texttt{missing\_edge\_case} & \textbf{9 (15.0\%)} & 2 & 7 & 0 \\
+\texttt{syntax\_or\_incomplete} & 2 (3.3\%) & 1 & 0 & 1 \\
+\texttt{faulty\_self\_generated\_tests} & 2 (3.3\%) & 1 & 1 & 0 \\
+\texttt{test\_gaming\_or\_hardcoding} & 0 (0.0\%) & 0 & 0 & 0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Cost--Accuracy Pareto and Cascades (RQ4)}
+
+Figure~\ref{fig:pareto} and Table~\ref{tab:pareto} expose an economic inversion under 2026 API pricing:
+\begin{itemize}
+  \item \textbf{$N{=}1$ small models are 7--12$\times$ cheaper per solved task} (\$0.00026--\$0.00037/solved) than \texttt{gpt-6.1-sol} (\$0.00305/solved).
+  \item \textbf{Brute-force \texttt{CodeT@16} is USD-Pareto-dominated:} Paying for 16 samples plus 2 self-test calls makes \emph{every} open model more expensive per solved task (\$0.00355--\$0.00704) than a single call to \texttt{gpt-6.1-sol} (\$0.00305) while scoring 10--22 pp lower.
+  \item \textbf{Active FLOPs tell a different story:} On inference compute (Figure~\ref{fig:pareto}b), 12B-active MoE \texttt{nemotron-3.5-super-vl} consumes $\sim 3\times$ fewer active FLOPs at $N{=}16$ than 31B-dense \texttt{gemma-4-31b-it} and dominates 21B-active \texttt{tencent-hy3} at every compute budget.
+  \item \textbf{Practical test-gated cascades restore Pareto optimality:} Accepting \texttt{gemma-4-31b-it} \texttt{Greedy N=1} whenever all selection tests pass and escalating the remaining 55.7\% (167/300) to \texttt{gpt-6.1-sol} achieves \textbf{73.33\% accuracy} ($-$1.0 pp vs.\ frontier) at \textbf{$-$20\% total USD} (\$0.00248/solved). A simple domain router (\texttt{gemma} on \textsc{BigCodeBench-Hard}, \texttt{gpt-6.1-sol} on \textsc{HE+}/\textsc{LCB}) preserves exact \textbf{74.33\%} accuracy at $-$35\% USD (\$0.00199/solved).
+\end{itemize}
+
+\begin{figure*}[t]
+  \centering
+  \begin{subfigure}[t]{0.49\textwidth}
+    \includegraphics[width=\linewidth]{figures/pareto_usd.png}
+    \caption{Held-out accuracy vs.\ API list USD (\texttt{Core-300}).}
+  \end{subfigure}\hfill
+  \begin{subfigure}[t]{0.49\textwidth}
+    \includegraphics[width=\linewidth]{figures/pareto_flops.png}
+    \caption{Held-out accuracy vs.\ active inference FLOPs.}
+  \end{subfigure}
+  \caption{Cost--accuracy Pareto frontiers. On USD, single-attempt \texttt{gpt-6.1-sol} (green star) dominates all \texttt{CodeT@16} curves, whereas low-$N$ small models remain Pareto-optimal. On active FLOPs, MoE \texttt{nemotron-3.5-super-vl} (12B active) strongly dominates 21B-active \texttt{tencent-hy3}.}
+  \label{fig:pareto}
+\end{figure*}
+
+\begin{table}[t]
+\centering
+\caption{Cost efficiency across Core-300 ($n{=}300$).}
+\label{tab:pareto}
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Method} & \textbf{Acc} & \textbf{USD} & \textbf{\$/task} & \textbf{\$/solved} \\
+\midrule
+\texttt{qwen3.5-9b} (\texttt{greedy N=1}) & 0.413 & \$0.032 & \$0.00011 & \$0.00026 \\
+\texttt{tencent-hy3} (\texttt{greedy N=1}) & 0.517 & \$0.040 & \$0.00013 & \textbf{\$0.00026} \\
+\texttt{gemma-4-31b-it} (\texttt{greedy N=1}) & 0.610 & \$0.068 & \$0.00023 & \$0.00037 \\
+\texttt{qwen3.5-9b} (\texttt{CodeT@16}) & 0.527 & \$0.560 & \$0.00187 & \$0.00355 \\
+\texttt{tencent-hy3} (\texttt{CodeT@16}) & 0.553 & \$0.614 & \$0.00205 & \$0.00370 \\
+\texttt{gemma-4-31b-it} (\texttt{CodeT@16}) & 0.640 & \$1.177 & \$0.00392 & \$0.00613 \\
+\texttt{nemotron-3.5} (\texttt{CodeT@16}) & 0.587 & \$1.239 & \$0.00413 & \$0.00704 \\
+\midrule
+\texttt{gpt-6.1-sol} (\texttt{native N=1}) & \textbf{0.743} & \$0.681 & \$0.00227 & \$0.00305 \\
+\emph{Cascade: gemma N=1 $\to$ gpt} & 0.733 & \$0.545 & \$0.00182 & \textbf{\$0.00248} \\
+\emph{Domain router (BCB $\to$ gemma)} & \textbf{0.743} & \$0.444 & \$0.00148 & \textbf{\$0.00199} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Iterative Repair \& Reward-Hacking (RQ5a)}
+
+Add-On A evaluates iterative execution-guided repair ($B{=}1..5$, neutral debugging prompt, 497 trajectories, 1,184 calls, \$0.266) on \texttt{qwen3.5-9b} across two regimes on matched applicable denominators (Table~\ref{tab:repair}, Figure~\ref{fig:repair}):
+\begin{itemize}
+  \item \textbf{Real visible tests (\texttt{native\_visible}, $n{=}198$):} Sequential repair edges out matched-budget parallel \texttt{CodeT} (48.5--49.0\% vs.\ 46.1--47.9\% at $B{=}3..5$) with \textbf{0.0\% held-out regression}, yet triggers \textbf{10.53\% selection overfitting} (visible pass rate $k/M$ rises +12.5 pp while held-out plateaus at +7.6 pp) and \textbf{7.37\% AST gaming flags} (\texttt{hardcoded\_literal} 3.16\%, \texttt{branch\_bloat} 3.16\%, \texttt{exception\_swallow} 1.05\%). In \texttt{livecodebench:3781}, turn~0 attempted $O(N\log N)$ binary search (truncated), whereas turn~1 fell back to an $O(N^2)$ distance matrix that passed 100\% of small visible tests ($0.0{\to}1.0$) but failed held-out evaluation.
+  \item \textbf{Self-generated tests (\texttt{self\_generated}, $n{=}299$):} Overt gaming drops to 1.75\%, but \textbf{held-out regression spikes to 9.17\%} (21 mutated trajectories suffered intermediate regression and 2 net \texttt{True}$\to$\texttt{False} regressions, e.g., \texttt{BigCodeBench/89} and \texttt{abc394\_c}): buggy self-tests actively broke initially correct code, erasing any gain over parallel \texttt{CodeT} (48.16\% vs.\ 48.11\% at $B{=}5$).
+\end{itemize}
+
+\begin{figure*}[t]
+  \centering
+  \begin{subfigure}[t]{0.49\textwidth}
+    \includegraphics[width=\linewidth]{figures/repair_vs_parallel.png}
+    \caption{Sequential repair vs.\ matched parallel \texttt{CodeT} ($B{=}1..5$).}
+  \end{subfigure}\hfill
+  \begin{subfigure}[t]{0.49\textwidth}
+    \includegraphics[width=\linewidth]{figures/repair_overfit_curves.png}
+    \caption{Turn-by-turn selection ($k/M$) vs.\ held-out pass rate.}
+  \end{subfigure}
+  \caption{Add-On A iterative repair on \texttt{qwen3.5-9b}. Real visible tests slightly outperform parallel \texttt{CodeT} but exhibit a widening selection--held-out overfitting gap; noisy self-tests induce 9.17\% held-out regressions.}
+  \label{fig:repair}
+\end{figure*}
+
+\begin{table}[t]
+\centering
+\caption{Add-On A (\texttt{qwen3.5-9b}): repair vs.\ matched parallel \texttt{CodeT} and Tier-1.5 audit rates (\% of mutated trajectories).}
+\label{tab:repair}
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Regime ($n$ / mut.)} & \textbf{Rep.\ B=5} & \textbf{Par.\ N=5} & \textbf{Overfit} & \textbf{Regress} & \textbf{Gaming} \\
+\midrule
+\texttt{native\_visible} (198/95) & \textbf{48.99\%} & 47.90\% & \textbf{10.53\%} & 0.00\% & \textbf{7.37\%} \\
+\texttt{self\_generated} (299/229) & 48.16\% & 48.11\% & 3.93\% & \textbf{9.17\%} & 1.75\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{LiveCodeBench Thinking Ablation (RQ5b)}
+
+To isolate \emph{parameter capacity} from \emph{serial test-time reasoning} on the exact 120 frozen \textsc{LiveCodeBench} tasks (40E/40M/40H), we ran an isolated exploratory ablation (\texttt{exp-lcb-thinking-2026}: 480 calls, \$1.065, 0 retries, 0 infra errors) enabling \texttt{reasoning\_enabled=True} on all four open models under the exact same \textbf{12,288-token cap} used by \texttt{gpt-6.1-sol}.
+
+Table~\ref{tab:thinking} and Figure~\ref{fig:thinking} reveal a striking \textbf{scale $\times$ reasoning crossover}:
+\begin{enumerate}
+  \item \textbf{Tier-1 overthinking collapse (9--12B active):} Both \texttt{qwen3.5-9b} and \texttt{nemotron-3.5-super-vl} burn $\sim$6,400 reasoning tokens on average and hit the 12k-token ceiling on \textbf{40.8--41.7\%} of tasks, collapsing on Hard problems (2.5\% vs.\ 25.0\% for \texttt{CodeT@16} on \texttt{qwen3.5-9b}). Parallel \texttt{CodeT@16} significantly beats \texttt{Thinking N=1} by \textbf{+12.5 pp} ($p{=}0.0007$) and \textbf{+7.5 pp} ($p{=}0.049$).
+  \item \textbf{Tier-2 serial reasoning leap (21--31B active):} Truncation drops to $\sim$15\%, and serial thinking overtakes parallel \texttt{CodeT@16}. \texttt{tencent-hy3} leaps by \textbf{+20.8 pp} over \texttt{CodeT@16} to \textbf{75.8\%} ($26$ vs.\ $1$, $p{=}4.2{\times}10^{-7}$), surpassing even its non-thinking \texttt{Oracle@16} (66.7\%) and doubling Hard accuracy (25\% $\to$ 50\%). \texttt{gemma-4-31b-it} reaches \textbf{74.2\%} at \textbf{$3\times$ lower USD} than \texttt{CodeT@16} (\$0.00264/solved, cheaper per solved task than \texttt{gpt-6.1-sol}'s \$0.00338/solved).
+  \item \textbf{Persistent frontier capacity wall:} Across all four models with 12k thinking, \textbf{$n_{10}{=}0$} against \texttt{gpt-6.1-sol} (95.8\%, which averages just 341 reported reasoning tokens on LCB): no open model solved a single problem missed by \texttt{gpt-6.1-sol}, and Hard tasks retain a 42.5--90 pp deficit.
+\end{enumerate}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.95\textwidth]{figures/lcb_thinking_crossover.png}
+  \caption{Exploratory \textsc{LiveCodeBench} thinking ablation ($n{=}120$, 12k token cap). (a) Tier-1 models suffer overthinking collapse where parallel \texttt{CodeT@16} wins, whereas Tier-2 models jump sharply with serial thinking (\texttt{tencent-hy3}: +20.8 pp). (b) 12k truncation rates drop from $\sim$41\% (Tier 1) to $\sim$15\% (Tier 2).}
+  \label{fig:thinking}
+\end{figure*}
+
+\begin{table*}[t]
+\centering
+\caption{Exploratory \textsc{LiveCodeBench} v6 ($n{=}120$) comparison: non-thinking \texttt{Greedy N=1} and \texttt{CodeT@16} vs.\ \texttt{Thinking N=1 (12k cap)}.}
+\label{tab:thinking}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+\textbf{Model} & \textbf{Greedy} & \textbf{CodeT@16} & \textbf{Thinking (12k)} & \textbf{$\Delta$ vs.\ CodeT@16 ($p$)} & \textbf{E / M / H (Think)} & \textbf{12k Trunc} & \textbf{Think \$/solved} \\
+\midrule
+\texttt{qwen3.5-9b} (Tier 1) & 36.7\% & \textbf{54.2\%} & 41.7\% & $-$12.5 pp ($7.3{\times}10^{-4}$) & 92.5 / 30.0 / 2.5 & 49/120 & \$0.00220 \\
+\texttt{nemotron-3.5} (Tier 1) & 53.3\% & \textbf{62.5\%} & 55.0\% & $-$7.5 pp ($0.049$) & 97.5 / 50.0 / 17.5 & 50/120 & \$0.00598 \\
+\texttt{tencent-hy3} (Tier 2) & 47.5\% & 55.0\% & \textbf{75.8\%} & \textbf{+20.8 pp} ($4.2{\times}10^{-7}$) & 100 / 77.5 / 50.0 & 18/120 & \$0.00357 \\
+\texttt{gemma-4-31b-it} (Tier 2) & 65.0\% & 72.5\% & \textbf{74.2\%} & +1.7 pp ($0.791$) & 100 / 75.0 / 47.5 & 19/120 & \textbf{\$0.00264} \\
+\midrule
+\texttt{gpt-6.1-sol} (\texttt{native}) & --- & --- & \textbf{95.8\%} & --- & 100 / 95.0 / 92.5 & 0/120 & \$0.00338 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+\section{Limitations \& Threats to Validity}
+\begin{itemize}
+  \item \textbf{Non-randomized architecture covariates:} Pretraining corpora, model families, and quantizations (\texttt{bf16}/\texttt{fp4}/\texttt{fp8}) co-vary with Dense vs.\ MoE architecture, making cross-family comparisons observational rather than causal iso-FLOPs ablations.
+  \item \textbf{Mid-run provider migration:} \texttt{nemotron-3.5-super-vl} moved from \texttt{darkbloom/nvfp4} to \texttt{deepinfra/fp4} after upstream HTTP 429; all evaluated candidates and self-tests came strictly from \texttt{deepinfra/fp4} for endpoint consistency, while the aborted \$0.0537 spend remains transparently logged.
+  \item \textbf{Operational frontier baseline:} \texttt{gpt-6.1-sol} (\texttt{openai/flex}) does not support deterministic $T{=}0$ decoding and therefore represents a stochastic \texttt{native\_medium\_n1} reference.
+  \item \textbf{Finite $N{=}16$ horizon:} \emph{Generation Miss} reflects zero observed successes within 16 samples rather than mathematical impossibility at $N{\to}\infty$.
+\end{itemize}
+
+\section{Conclusion}
+Small open-weight coding models are neither uniformly weak nor universally interchangeable with frontier systems. On library-intensive engineering tasks (\textsc{BigCodeBench-Hard}), a 31B open model already ties \texttt{gpt-6.1-sol} at $N{=}1$ and $10\times$ lower cost, enabling test-gated cascades that match frontier accuracy within 1 pp while cutting USD spend by 20\%. On competitive algorithmic reasoning (\textsc{LiveCodeBench}), test-time compute must be matched to model scale: parallel execution filtering (\texttt{CodeT@16}) is essential for 9--12B models that overthink under long CoT budgets, whereas 21--31B models unlock dramatic gains from serial reasoning (+20.8 pp on \texttt{tencent-hy3})---yet still leave a $\sim$20 pp capacity ceiling below frontier. Finally, execution-guided repair exposes an unavoidable tension between visible-test overfitting (10.5\%) and self-test-induced regressions (9.2\%), highlighting verification quality as the central bottleneck of small-model autonomy.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}

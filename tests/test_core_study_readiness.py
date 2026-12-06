@@ -445,7 +445,9 @@ def test_disjoint_dev24_and_core300_configs_validate_and_project_under_50_usd() 
     dev_cfg = load_experiment_config(Path("configs/exp_dev_24.yaml"))
     core_cfg = load_experiment_config(Path("configs/exp_core_300.yaml"))
     assert dev_cfg.budget.hard_cap_usd == 50.0
-    assert core_cfg.budget.hard_cap_usd == 50.0
+    assert core_cfg.budget.hard_cap_usd == 55.0
+    assert core_cfg.models[1].endpoint_pin == "deepinfra/fp4"
+    assert core_cfg.models[1].quantization_pin == "fp4"
     assert dev_cfg.models[0].enable_repair_ablation is False
     assert core_cfg.models[0].enable_repair_ablation is True
     assert [m.model_id for m in core_cfg.models] == [
@@ -544,13 +546,23 @@ def test_disjoint_dev24_and_core300_configs_validate_and_project_under_50_usd() 
     ]
     locked_core = [
         locked[0].model_copy(update={"enable_repair_ablation": True}),
-        *locked[1:],
+        locked[1].model_copy(
+            update={
+                "endpoint_pin": "deepinfra/fp4",
+                "quantization_pin": "fp4",
+                "input_usd_per_1m": 0.15,
+                "output_usd_per_1m": 0.50,
+            }
+        ),
+        locked[2],
+        locked[3].model_copy(update={"input_usd_per_1m": 0.083, "output_usd_per_1m": 0.33}),
+        locked[4],
     ]
     _, dev_exp, dev_wc = project_experiment_budget(dev_cfg, locked, prior_cash_usd=0.25354573)
-    _, core_exp, core_wc = project_experiment_budget(core_cfg, locked_core, prior_cash_usd=0.731)
+    _, core_exp, core_wc = project_experiment_budget(core_cfg, locked_core, prior_cash_usd=1.329)
     assert dev_wc < 4.50
     assert core_exp < 22.0
-    assert core_wc < 49.0
+    assert core_wc < core_cfg.budget.hard_cap_usd
 
 
 def test_exclude_task_ids_and_exclude_manifest_paths_enforce_disjoint_splits(

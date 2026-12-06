@@ -16,7 +16,7 @@ from nlp_eval.generation.runner import run_generate, run_generate_tests
 from nlp_eval.repair.runner import run_repair
 from nlp_eval.schemas import BudgetN
 from nlp_eval.selection.matrix import run_selection_matrix
-from nlp_eval.selection.policies import run_offline_selection
+from nlp_eval.selection.policies import run_offline_selection_streaming
 
 _VALID_BUDGETS: set[int] = {1, 2, 3, 4, 5, 8, 16}
 
@@ -252,11 +252,11 @@ def select(
     exp_cfg = load_experiment_config(config)
     parsed_budgets = _parse_budgets(budgets)
     try:
-        decisions = run_offline_selection(exp_cfg, budgets=parsed_budgets, b_sub=subsamples)
+        count = run_offline_selection_streaming(exp_cfg, budgets=parsed_budgets, b_sub=subsamples)
     except Exception as exc:
         typer.echo(f"Offline selection failed: {exc}", err=True)
         raise typer.Exit(code=1) from exc
-    typer.echo(f"Computed {len(decisions)} frozen offline selection decisions.")
+    typer.echo(f"Computed {count} frozen offline selection decisions.")
 
 
 @app.command("evaluate-heldout")

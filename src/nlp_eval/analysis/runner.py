@@ -1,12 +1,14 @@
 """End-to-end analysis stage (`nlp-eval analyze`) joining selection, held-out, and cost data."""
 
+import json
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from nlp_eval.analysis.errors import classify_tier1_error, export_tier2_annotation_packet
 from nlp_eval.analysis.metrics import (
+    SubsetFailureDecomposition,
     analytical_oracle_pass_at_k,
     analytical_tieset_accuracy,
     cluster_bootstrap_ci,
@@ -15,7 +17,6 @@ from nlp_eval.analysis.metrics import (
     exact_mcnemar_test,
     holm_bonferroni_adjust,
     repair_accuracy_at_budgets,
-    subset_failure_decomposition,
 )
 from nlp_eval.analysis.pareto import render_pareto_plot, write_summary_tables
 from nlp_eval.analysis.reward_hacking import audit_repair_trajectories
@@ -27,7 +28,6 @@ from nlp_eval.schemas import (
     ExecutionMatrixRecord,
     HeldOutResultRecord,
     RepairTrajectoryRecord,
-    SelectionDecisionRecord,
     SelectionTestRecord,
 )
 from nlp_eval.storage import read_jsonl
@@ -76,7 +76,6 @@ def run_analysis(
         for t in read_jsonl(run_dir / "selection_tasks.jsonl", SelectionTaskView)
     }
     candidates = read_jsonl(run_dir / "candidates.jsonl", CandidateRecord)
-    decisions = read_jsonl(run_dir / "selection_decisions.jsonl", SelectionDecisionRecord)
     heldout = read_jsonl(run_dir / "heldout_results.jsonl", HeldOutResultRecord)
     costs = read_jsonl(run_dir / "cost_ledger.jsonl", CostRecord)
     matrix_path = run_dir / "execution_matrix.jsonl"
@@ -254,10 +253,91 @@ def run_analysis(
             g_usd, _, _, _ = _method_cost_for_candidates(m_id, g_cids, include_test_gen=False)
             greedy_usd_by_model[m_id] = g_usd
 
-    # 1. Summarize offline Selection Policies across (model, regime, policy, budget_n)
-    grouped_dec: dict[tuple[str, str, str, int], list[SelectionDecisionRecord]] = defaultdict(list)
-    for dec in decisions:
-        grouped_dec[(dec.model_id, dec.selection_regime, dec.policy, dec.budget_n)].append(dec)
+    # 1. Stream offline Selection Decisions in O(1) RAM across (model, regime, policy, budget_n)
+    @dataclass
+    class _GroupAccum:
+        infra_excluded: int = 0
+        subset_count: int = 0
+        sel_sum: float = 0.0
+        oracle_sum: float = 0.0
+        gen_miss_sum: float = 0.0
+        sel_fail_sum: float = 0.0
+        cwc_sum: float = 0.0
+        # inst_id -> [score_sum, score_count, selection_applicable, task_id]
+        by_inst: dict[str, list[Any]] = field(default_factory=dict)
+
+    group_accums: dict[tuple[str, str, str, int], _GroupAccum] = defaultdict(_GroupAccum)
+    max_n_by_mr_all: dict[tuple[str, str], int] = {}
+    codet_sub0_rows: list[tuple[str, str, int, str, str, list[int], bool | None]] = []
+
+    decisions_path = run_dir / "selection_decisions.jsonl"
+    if decisions_path.exists():
+        has_infra = bool(infra_cand_ids)
+        with decisions_path.open("r", encoding="utf-8") as dec_handle:
+            for line_no, raw_line in enumerate(dec_handle, start=1):
+                stripped = raw_line.strip()
+                if not stripped:
+                    continue
+                try:
+                    d = json.loads(stripped)
+                except Exception as exc:
+                    raise ValueError(
+                        f"Invalid record at {decisions_path}:{line_no}: {exc}"
+                    ) from exc
+
+                model_id = d["model_id"]
+                regime = d["selection_regime"]
+                policy = d["policy"]
+                budget_n = int(d["budget_n"])
+                inst_id = d["task_instance_id"]
+                sel_cid = d["selected_candidate_id"]
+                sub_indices = d["subsample_indices"]
+                in_modal = d.get("selected_in_modal_cluster")
+
+                if policy == "codet_sqrt":
+                    mr_key = (model_id, regime)
+                    if budget_n > max_n_by_mr_all.get(mr_key, 0):
+                        max_n_by_mr_all[mr_key] = budget_n
+                    if int(d["subsample_id"]) == 0:
+                        codet_sub0_rows.append(
+                            (model_id, regime, budget_n, inst_id, sel_cid, sub_indices, in_modal)
+                        )
+
+                g = group_accums[(model_id, regime, policy, budget_n)]
+                pool_cids = pools.get((model_id, inst_id), [])
+                sub_cids = [pool_cids[i] for i in sub_indices]
+                if has_infra and any(cid in infra_cand_ids for cid in sub_cids):
+                    g.infra_excluded += 1
+                    continue
+
+                if policy == "pass_count_tieset":
+                    sel_score = analytical_tieset_accuracy(d["tied_candidate_ids"], passed_cand)
+                else:
+                    sel_score = 1.0 if passed_cand.get(sel_cid, False) else 0.0
+
+                oracle_bin = 1.0 if any(passed_cand.get(cid, False) for cid in sub_cids) else 0.0
+                g.subset_count += 1
+                g.sel_sum += sel_score
+                g.oracle_sum += oracle_bin
+                if oracle_bin == 0.0:
+                    g.gen_miss_sum += 1.0
+                else:
+                    sel_fail = max(0.0, 1.0 - sel_score)
+                    g.sel_fail_sum += sel_fail
+                    if sel_fail > 0.0 and in_modal is True:
+                        g.cwc_sum += sel_fail
+
+                inst_acc = g.by_inst.get(inst_id)
+                if inst_acc is None:
+                    g.by_inst[inst_id] = [
+                        sel_score,
+                        1,
+                        bool(d["selection_applicable"]),
+                        d["task_id"],
+                    ]
+                else:
+                    inst_acc[0] += sel_score
+                    inst_acc[1] += 1
 
     summary_rows: list[dict[str, Any]] = []
     by_benchmark_rows: list[dict[str, Any]] = []
@@ -269,7 +349,7 @@ def run_analysis(
     # Plot the predeclared primary regime (`combined`), falling back to `self_generated` if absent
     primary_plot_regime = (
         "combined"
-        if any(reg == "combined" for (_, reg, pol, _) in grouped_dec if pol == "codet_sqrt")
+        if any(reg == "combined" for (_, reg, pol, _) in group_accums if pol == "codet_sqrt")
         else "self_generated"
     )
     primary_plot_tag = "CodeT combined" if primary_plot_regime == "combined" else "CodeT self"
@@ -277,25 +357,24 @@ def run_analysis(
     # Track per-task-instance scores per method for paired contrasts & matched-denominator repair
     method_inst_scores: dict[tuple[str, str, str, int], dict[str, float]] = {}
 
-    for (model_id, regime, policy, budget_n), group in sorted(grouped_dec.items()):
-        # Exclude decisions whose selected/pool candidates suffered infra_error
-        clean_group: list[SelectionDecisionRecord] = []
-        infra_excluded = 0
-        for dec in group:
-            pool_cids = pools.get((model_id, dec.task_instance_id), [])
-            sub_cids = [pool_cids[i] for i in dec.subsample_indices]
-            if any(cid in infra_cand_ids for cid in sub_cids):
-                infra_excluded += 1
-                continue
-            clean_group.append(dec)
+    for (model_id, regime, policy, budget_n), g in sorted(group_accums.items()):
+        infra_excluded = g.infra_excluded
+        if g.subset_count > 0:
+            n_sub = float(g.subset_count)
+            decomp = SubsetFailureDecomposition(
+                selected_accuracy=g.sel_sum / n_sub,
+                subset_oracle_accuracy=g.oracle_sum / n_sub,
+                generation_miss_rate=g.gen_miss_sum / n_sub,
+                selection_failure_rate=g.sel_fail_sum / n_sub,
+                confident_wrong_consensus_rate=g.cwc_sum / n_sub,
+                subset_count=g.subset_count,
+            )
+        else:
+            decomp = SubsetFailureDecomposition(0.0, 0.0, 0.0, 0.0, 0.0, 0)
 
-        decomp = subset_failure_decomposition(clean_group, pools, passed_cand)
         per_instance_obs: list[tuple[bool, float]] = []
         scores_by_task_id: dict[str, list[float]] = defaultdict(list)
         inst_score_map: dict[str, float] = {}
-        by_inst: dict[str, list[SelectionDecisionRecord]] = defaultdict(list)
-        for d in clean_group:
-            by_inst[d.task_instance_id].append(d)
 
         oracle_analytical_vals: list[float] = []
         strata_scores: dict[tuple[str, str], dict[str, list[float]]] = defaultdict(
@@ -304,7 +383,7 @@ def run_analysis(
         all_pool_cids_for_method: list[str] = []
         pool_size_ref = 1
 
-        for inst_id, inst_decs in sorted(by_inst.items()):
+        for inst_id, inst_acc in sorted(g.by_inst.items()):
             pool_cids = [
                 cid for cid in pools[(model_id, inst_id)] if cid not in infra_cand_ids
             ]
@@ -315,18 +394,10 @@ def run_analysis(
                 oracle_analytical_vals.append(
                     analytical_oracle_pass_at_k(len(pool_cids), c_pass, budget_n)
                 )
-            inst_scores = [
-                (
-                    analytical_tieset_accuracy(d.tied_candidate_ids, passed_cand)
-                    if d.policy == "pass_count_tieset"
-                    else (1.0 if passed_cand.get(d.selected_candidate_id, False) else 0.0)
-                )
-                for d in inst_decs
-            ]
-            avg_score = sum(inst_scores) / len(inst_scores)
+            avg_score = inst_acc[0] / inst_acc[1]
             inst_score_map[inst_id] = avg_score
-            per_instance_obs.append((inst_decs[0].selection_applicable, avg_score))
-            scores_by_task_id[inst_decs[0].task_id].append(avg_score)
+            per_instance_obs.append((inst_acc[2], avg_score))
+            scores_by_task_id[inst_acc[3]].append(avg_score)
 
             task = tasks_by_id.get(inst_id)
             if task is not None:
@@ -980,47 +1051,36 @@ def run_analysis(
             tier1_counts[(h.model_id, "greedy_n1", t1)] += 1
 
     # Also record selected-output Tier-1 distribution at max N (combined codet_sqrt) per model
-    max_n_by_mr_all: dict[tuple[str, str], int] = {}
-    for d in decisions:
-        if d.policy == "codet_sqrt":
-            key = (d.model_id, d.selection_regime)
-            max_n_by_mr_all[key] = max(max_n_by_mr_all.get(key, 0), d.budget_n)
     seen_sel_t1: set[tuple[str, str]] = set()
-    for d in decisions:
-        if (
-            d.policy != "codet_sqrt"
-            or d.selection_regime != "combined"
-            or d.subsample_id != 0
-            or d.budget_n != max_n_by_mr_all.get((d.model_id, d.selection_regime))
-        ):
+    for d_model_id, d_regime, d_budget_n, d_inst_id, d_sel_cid, _, _ in codet_sub0_rows:
+        if d_regime != "combined" or d_budget_n != max_n_by_mr_all.get((d_model_id, d_regime)):
             continue
-        sk = (d.model_id, d.task_instance_id)
+        sk = (d_model_id, d_inst_id)
         if sk in seen_sel_t1:
             continue
         seen_sel_t1.add(sk)
-        cand_s = cand_by_id.get(d.selected_candidate_id)
-        h_s = held_cand_by_id.get(d.selected_candidate_id)
+        cand_s = cand_by_id.get(d_sel_cid)
+        h_s = held_cand_by_id.get(d_sel_cid)
         if cand_s is None or h_s is None:
             continue
         reg_p, _ = _selection_summary_for_regime(cand_s.candidate_id, "combined")
         t1_s = classify_tier1_error(cand_s, h_s, passed_all_selection_tests=reg_p)
-        tier1_counts[(d.model_id, "selected_n16", t1_s)] += 1
+        tier1_counts[(d_model_id, "selected_n16", t1_s)] += 1
 
     # Build Tier-2 packet strictly from frozen selected-output failures at max N per model/regime
     failure_packet_inputs: list[dict[str, Any]] = []
-    max_n_by_mr: dict[tuple[str, str], int] = {}
-    for d in decisions:
-        if d.policy == "codet_sqrt":
-            key = (d.model_id, d.selection_regime)
-            max_n_by_mr[key] = max(max_n_by_mr.get(key, 0), d.budget_n)
-
     seen_packet_keys: set[tuple[str, str, str]] = set()
-    for d in decisions:
-        if d.policy != "codet_sqrt" or d.subsample_id != 0:
+    for (
+        d_model_id,
+        d_regime,
+        d_budget_n,
+        d_inst_id,
+        sel_cid,
+        d_sub_indices,
+        d_in_modal,
+    ) in codet_sub0_rows:
+        if d_budget_n != max_n_by_mr_all.get((d_model_id, d_regime)):
             continue
-        if d.budget_n != max_n_by_mr.get((d.model_id, d.selection_regime)):
-            continue
-        sel_cid = d.selected_candidate_id
         h_sel = held_cand_by_id.get(sel_cid)
         cand_sel = cand_by_id.get(sel_cid)
         if (
@@ -1030,25 +1090,25 @@ def run_analysis(
             or h_sel.passed
         ):
             continue
-        dedup_k = (d.model_id, d.selection_regime, d.task_instance_id)
+        dedup_k = (d_model_id, d_regime, d_inst_id)
         if dedup_k in seen_packet_keys:
             continue
         seen_packet_keys.add(dedup_k)
 
-        pool_cids = pools.get((d.model_id, d.task_instance_id), [])
-        sub_cids = [pool_cids[i] for i in d.subsample_indices]
+        pool_cids = pools.get((d_model_id, d_inst_id), [])
+        sub_cids = [pool_cids[i] for i in d_sub_indices]
         oracle_hit = any(passed_cand.get(cid, False) for cid in sub_cids)
         failure_type = "selection_failure" if oracle_hit else "generation_miss"
-        cwc = bool(failure_type == "selection_failure" and d.selected_in_modal_cluster is True)
-        reg_passed, reg_summary = _selection_summary_for_regime(sel_cid, d.selection_regime)
+        cwc = bool(failure_type == "selection_failure" and d_in_modal is True)
+        reg_passed, reg_summary = _selection_summary_for_regime(sel_cid, d_regime)
         t1 = classify_tier1_error(cand_sel, h_sel, passed_all_selection_tests=reg_passed)
-        task = tasks_by_id.get(d.task_instance_id)
+        task = tasks_by_id.get(d_inst_id)
         failure_packet_inputs.append(
             {
                 "benchmark": h_sel.benchmark,
-                "model_id": d.model_id,
-                "selection_regime": d.selection_regime,
-                "task_instance_id": d.task_instance_id,
+                "model_id": d_model_id,
+                "selection_regime": d_regime,
+                "task_instance_id": d_inst_id,
                 "candidate_id": sel_cid,
                 "tier1_class": t1,
                 "failure_type": failure_type,

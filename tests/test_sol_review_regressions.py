@@ -182,11 +182,15 @@ async def test_finding3_preflight_budgets_probes_and_refuses_to_write_lock_when_
             body = json.dumps({"data": [{"id": "claude-sonnet-5.5", "pricing": None}]}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
 
         def do_POST(self) -> None:
             nonlocal seen_posts
+            length = int(self.headers.get("Content-Length", "0"))
+            if length > 0:
+                self.rfile.read(length)
             seen_posts += 1
             body = json.dumps(
                 {
@@ -202,6 +206,7 @@ async def test_finding3_preflight_budgets_probes_and_refuses_to_write_lock_when_
             ).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
 

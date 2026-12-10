@@ -1,10 +1,11 @@
-# Dev-24 Preflight & Validation Split Configuration — Variant A (2026 2x2 Iso-FLOPs Matrix)
+# Dev-24 Preflight & Validation Split Configuration — Variant A (2026 Cost-Efficient Open-Weight Tiers)
 # Spec: docs/specs/core-study-50-usd.md
-# Lineup: 2x2 2026 Dense vs. MoE (all N=16) + 1 Native Frontier Reference (N=1, 12k):
-#   Tier 1 (~10-12B active): qwen3.5-9b (9.65B dense) vs nemotron-3.5-super-vl (120B/12B MoE)
-#   Tier 2 (~21-31B active): gemma-4-31b-it (31.3B dense) vs tencent-hy3 (295B/21B MoE)
+# Lineup: 4 open-weight models across 2 approximate active-param tiers (Dense & MoE, all N=16)
+#         + 1 Native Frontier Reference (N=1, 12k):
+#   Tier 1 (~7-12B active):  qwen3.5-9b (9.65B dense, bf16) & nemotron-3.5-super-vl (120B/12B MoE, nvfp4)
+#   Tier 2 (~21-30B active): gemma-4-31b-it (31.3B dense, fp4) & tencent-hy3 (295B/21B MoE, fp8)
 #   Frontier (N=1):          gpt-6.1-sol (openai/flex, 12k native medium)
-# Status: LOCAL PREPARATION READY — PAID RUNS ON HOLD PENDING EXPLICIT USER APPROVAL.
+# Status: VALIDATED ($0.4501 actual cash across 1,656 candidates, 0 infra_error) — CORE-300 ON HOLD.
 # Strictly excludes all 15 legacy pilot tasks from runs/exp-main-2026/.
 
 experiment_id: exp-dev-24-2026
@@ -14,7 +15,7 @@ subset_mode: full
 
 budget:
   # Global cash hard cap in USD across legacy pilot + dev-24 + Core-300 (user-approved $50 ceiling;
-  # empirical expected Core-300 spend is ~$6.67, while max-cap+20%+prior is $46.49 <= $50.00).
+  # empirical expected Core-300 spend is ~$5.63 [~$6.36 global]; max-cap+20%+prior is $46.82 <= $50.00).
   hard_cap_usd: 50.0
   prior_spend_ledger_paths:
     - runs/exp-main-2026/cost_ledger.jsonl

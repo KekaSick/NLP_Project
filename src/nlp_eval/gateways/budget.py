@@ -43,9 +43,46 @@ def load_prior_cash_spend_usd(ledger_paths: Sequence[Path]) -> float:
     return total
 
 
+def _is_pid_alive(pid: int) -> bool:
+    """Return True if a process with the given PID appears alive on this host."""
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            process_query_limited_info = 0x1000
+            handle = kernel32.OpenProcess(process_query_limited_info, False, int(pid))
+            if not handle:
+                return False
+            try:
+                exit_code = ctypes.c_ulong()
+                if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                    return exit_code.value == 259  # STILL_ACTIVE
+                return True
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return True
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
 @contextmanager
-def _exclusive_ledger_lock(ledger_path: Path, timeout_seconds: float = 30.0):
-    """Cross-process lockfile guard preventing concurrent CLI ledger write races."""
+def _exclusive_ledger_lock(
+    ledger_path: Path,
+    timeout_seconds: float = 30.0,
+    stale_grace_seconds: float = 1.0,
+):
+    """Cross-process lockfile guard with dead-PID stale lock recovery."""
     lock_path = ledger_path.with_suffix(ledger_path.suffix + ".lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + timeout_seconds
@@ -56,6 +93,16 @@ def _exclusive_ledger_lock(ledger_path: Path, timeout_seconds: float = 30.0):
             os.write(fd, str(os.getpid()).encode("ascii"))
             break
         except FileExistsError as exc:
+            try:
+                st = lock_path.stat()
+                age_s = time.time() - st.st_mtime
+                if age_s >= stale_grace_seconds:
+                    raw_pid = lock_path.read_text(encoding="ascii").strip()
+                    if raw_pid.isdigit() and not _is_pid_alive(int(raw_pid)):
+                        lock_path.unlink(missing_ok=True)
+                        continue
+            except OSError:
+                pass
             if time.monotonic() >= deadline:
                 raise TimeoutError(
                     f"Timed out waiting for budget ledger lock: {lock_path}"
@@ -166,7 +213,7 @@ class AtomicBudgetLedger:
             self._ledger_fingerprint = fp
         return self._spent_usd
 
-    def _read_shared_reservations(self) -> dict[str, float]:
+    def _read_shared_reservations(self) -> dict[str, dict[str, float | int]]:
         if self._reservations_path is None or not self._reservations_path.exists():
             return {}
         try:
@@ -175,9 +222,25 @@ class AtomicBudgetLedger:
             return {}
         if not isinstance(raw, dict):
             return {}
-        return {str(k): float(v) for k, v in raw.items()}
+        cleaned: dict[str, dict[str, float | int]] = {}
+        pruned = False
+        for k, v in raw.items():
+            if isinstance(v, dict) and "usd" in v:
+                pid = int(v["pid"]) if v.get("pid") is not None else None
+                if pid is not None and not _is_pid_alive(pid):
+                    pruned = True
+                    continue
+                entry: dict[str, float | int] = {"usd": float(v["usd"])}
+                if pid is not None:
+                    entry["pid"] = pid
+                cleaned[str(k)] = entry
+            else:
+                cleaned[str(k)] = {"usd": float(v)}
+        if pruned:
+            self._write_shared_reservations(cleaned)
+        return cleaned
 
-    def _write_shared_reservations(self, shared: dict[str, float]) -> None:
+    def _write_shared_reservations(self, shared: dict[str, dict[str, float | int]]) -> None:
         if self._reservations_path is None:
             return
         if not shared:
@@ -212,7 +275,7 @@ class AtomicBudgetLedger:
                 with _exclusive_ledger_lock(self.ledger_path):
                     spent = self._refresh_spent_if_changed()
                     shared = self._read_shared_reservations()
-                    reserved_total = sum(shared.values())
+                    reserved_total = sum(float(item["usd"]) for item in shared.values())
                     projected = spent + reserved_total + worst_case_usd
                     if projected > self.hard_cap_usd + 1e-12:
                         raise BudgetExceededError(
@@ -220,7 +283,7 @@ class AtomicBudgetLedger:
                             f"reserved=${reserved_total:.4f} + "
                             f"requested=${worst_case_usd:.4f} > cap=${self.hard_cap_usd:.4f}"
                         )
-                    shared[token] = worst_case_usd
+                    shared[token] = {"usd": worst_case_usd, "pid": os.getpid()}
                     self._write_shared_reservations(shared)
                     self._reservations[token] = worst_case_usd
                     return token

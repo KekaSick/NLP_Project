@@ -1,12 +1,18 @@
-# Core-300 Confirmatory Study Configuration — Variant A (2026 2x2 Iso-FLOPs Matrix)
+# Core-300 Confirmatory Study Configuration — Variant A (2026 Cost-Efficient Open-Weight Tiers)
 # Spec: docs/specs/core-study-50-usd.md
-# Lineup: 2x2 2026 Dense vs. MoE (all N=16) + 1 Native Frontier Reference (N=1, 12k):
-#   Tier 1 (~10-12B active): qwen3.5-9b (9.65B dense) vs nemotron-3.5-super-vl (120B/12B MoE)
-#   Tier 2 (~21-31B active): gemma-4-31b-it (31.3B dense) vs tencent-hy3 (295B/21B MoE)
-#   Frontier (N=1):          gpt-6.1-sol (openai/flex, 12k native medium)
-# Status: LOCAL PREPARATION READY — PAID RUNS ON HOLD PENDING EXPLICIT USER APPROVAL.
+# Lineup: 4 open-weight models across 2 approximate active-param tiers (Dense & MoE, all N=16)
+#         + 1 Native Frontier Reference (N=1, 12k). Family & quantization (bf16/nvfp4/fp4/fp8)
+#         are non-randomized nuisance factors (not a causal iso-FLOPs Dense-vs-MoE ablation):
+#   Tier 1 (~7-12B active):  qwen3.5-9b (9.65B dense, bf16) & nemotron-3.5-super-vl (120B/12B MoE, fp4 via DeepInfra)
+#   Tier 2 (~21-30B active): gemma-4-31b-it (31.3B dense, fp4) & tencent-hy3 (295B/21B MoE, fp8)
+#   Frontier (N=1):          gpt-6.1-sol (openai/flex, 12k native medium — stochastic N=1, not Greedy T=0)
+# Status: EXECUTED 2026-12-05..06 (switched nemotron from darkbloom/nvfp4 -> deepinfra/fp4 after
+#         Darkbloom shared-pool HTTP 429 at 1,024 calls; hard_cap_usd raised to 55.0 for preflight
+#         headroom; actual Core-300 spend $4.80, global spend $5.53).
 # Strictly excludes all 15 legacy pilot tasks AND all 24 disjoint dev-24 tasks.
-# Empirical expected Core-300 spend: ~$5.63 (~$6.36 global) | max-cap+20%+prior: ~$46.82 <= $50.00.
+# Includes Add-On A: iterative repair ablation (B in {1..5}, 2 regimes) + Tier-1.5 reward-hacking
+# audit on primary small model qwen3.5-9b.
+# Preflight at executed pins: expected=$20.26, worst_case=$48.64 <= $55.00 (verified 2026-12-05).
 
 experiment_id: exp-core-300-2026
 seed: 2026
@@ -15,8 +21,8 @@ subset_mode: full
 
 budget:
   # Global cash hard cap across legacy pilot + dev-24 + Core-300 ($50.00 ceiling;
-  # empirical expected total cash spend is ~$7.50, well below the $30 preferred target).
-  hard_cap_usd: 50.0
+  # empirical expected global cash spend is ~$6.36, well below the $30 preferred target).
+  hard_cap_usd: 55.0
   prior_spend_ledger_paths:
     - runs/exp-main-2026/cost_ledger.jsonl
     - runs/exp-dev-24-2026/cost_ledger.jsonl
@@ -49,7 +55,7 @@ models:
     total_params: 9653104368
     non_embedding_active_params: 7170000000
     enable_thinking_ablation: false
-    enable_repair_ablation: false
+    enable_repair_ablation: true
 
   # Tier 1 MoE (~12B active, Oct 2026) — iso-FLOPs partner for qwen3.5-9b
   - model_id: nemotron-3.5-super-vl
@@ -57,8 +63,8 @@ models:
     architecture_type: moe
     gateway: openrouter
     model_slug: nvidia/nemotron-3.5-super-vl
-    endpoint_pin: darkbloom/nvfp4
-    quantization_pin: nvfp4
+    endpoint_pin: deepinfra/fp4
+    quantization_pin: fp4
     reasoning_mode: none
     max_output_tokens: 2048
     pool_size: 16

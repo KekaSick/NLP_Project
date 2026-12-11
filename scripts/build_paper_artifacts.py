@@ -23,6 +23,7 @@ import argparse
 import csv
 import json
 import math
+import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
@@ -1406,6 +1407,9 @@ def render_lcb_thinking_crossover(lcb_csv: Path, out_path: Path) -> None:
 
 def verify_tier2_audit(annotated_csv: Path, blinding_key_csv: Path) -> None:
     """Print Tier-2 semantic root-cause breakdown and reward-hacking detector validation."""
+    src_dir = str(Path(__file__).resolve().parents[1] / "src")
+    if src_dir not in sys.path:
+        sys.path.insert(0, src_dir)
     from nlp_eval.analysis.errors import validate_reward_hacking_detectors
 
     with annotated_csv.open("r", encoding="utf-8", newline="") as handle:

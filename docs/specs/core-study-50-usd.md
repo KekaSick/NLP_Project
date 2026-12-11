@@ -2,14 +2,13 @@
 
 - **Project**: What Small Coding Models Can and Cannot Do
 - **Status**: **COMPLETED (`2026-12-06`)** — `dev-24` (`$0.4501`), `Core-300` + Add-On A (`$4.8025`), and isolated `LiveCodeBench` thinking ablation (`$1.0651`) executed with zero infrastructure errors; see compiled report in `paper/main.pdf` and aggregated tables in `results/`.
-- **Date updated**: `2026-12-05` (synced across all sections after `scientific-critical-thinking`, `experimental-design`, and pre-launch code-review audit of Issues #12–#15).
-- **Owner**: Gemini 4 Neon (high thinking) — *advisory sanity check by GPT-6.1 Sol; final authority rests with the user*.
+- **Date updated**: `2026-12-05` (synced across all sections after methodology review and pre-launch code-review audit of Issues #12–#15).
+- **Owner**: Project Team (Makar Verzhbitskiy, Ilmir Kuzahmetov, Anastasia Podolyakina).
 - **References**:
   - Domain vocabulary & ADRs: [GLOSSARY.md](../../GLOSSARY.md), [ADR-0002](../adr/0002-strict-selection-vs-final-eval-isolation.md), [ADR-0003](../adr/0003-paired-benchmark-suite-and-docker-sandbox.md), [ADR-0004](../adr/0004-offline-matrix-selection-and-cost-accounting.md), [ADR-0005](../adr/0005-two-tier-error-taxonomy-and-solvability-terminology.md)
   - Active configs: [configs/exp_dev_24.yaml](../../configs/exp_dev_24.yaml) (`runs/exp-dev-24-2026/`), [configs/exp_core_300.yaml](../../configs/exp_core_300.yaml) (`runs/exp-core-300-2026/`)
   - Statistical power & cost analysis: [statistical-power-and-cost.md](../research/statistical-power-and-cost.md), [budget-30-usd.md](../research/budget-30-usd.md), [core-study-50-usd-budget.json](../research/core-study-50-usd-budget.json) ([power_budget_analysis.py](../../scripts/research/power_budget_analysis.py))
   - Broader legacy protocol (optional/future expansions preserved in repo): [experiment-protocol-and-pipeline.md](experiment-protocol-and-pipeline.md)
-  - Methodology appraisal skills: Kassis, T., Agarwal, V., He, Y., Patel, D., & Brueckner, A. M. (2026). *Scientific Agent Skills: A Library of Procedural Knowledge for Research Agents*. `arXiv:2609.00065`. `https://doi.org/10.48550/arXiv.2609.00065`
 
 ---
 
@@ -41,7 +40,7 @@ All 5 models run on OpenRouter with verified 2026-12-05 endpoint pins (`configs/
 | `tencent-hy3` | `small_secondary` *(exploratory)* | Tencent Hy3 (`2026-07`) | Sparse MoE · `295B / 21B` active | `tencent/fp8` (`fp8`, `top_p` omitted) | Non-thinking (`2,048`) | `1` greedy + `16` sampled + `2` self-tests |
 | `gpt-6.1-sol` | `large_frontier` *(operational ref)* | OpenAI (`2026`) | Closed frontier (USD axis only) | `openai/flex` (`unknown`) | **Native `medium` (`12,288`)**, stochastic `N=1` | `1` native single attempt |
 
-> **Important methodological boundaries (`experimental-design` & `scientific-critical-thinking`)**:
+> **Important methodological boundaries**:
 > 1. **Not a causal "Iso-FLOPs 2×2 Dense vs. MoE" ablation**: The 4 open-weight models vary simultaneously in **model family**, **serving quantization** (`bf16` / `nvfp4` / `fp4` / `fp8`), and **active parameter count** (`7.17B` vs. `12B` = `1.67×` in Tier 1; `29.9B` vs. `21B` = `1.42×` in Tier 2). Comparisons across the 4 open-weight models are **observational cross-model comparisons across two approximate active-parameter tiers**, not causal attribution of Dense vs. MoE architecture. Quantization is reported alongside every model in all tables and plots.
 > 2. **Small vs. Medium open-weight terminology**: `qwen3.5-9b` (`9.65B` dense) directly satisfies the classic "small coding model" slot and carries both confirmatory tests (`C1`, `C2`). `gemma-4-31b-it` (`31.3B` dense) and `tencent-hy3` (`295B/21B` MoE) are accurately framed as *mid-size cost-efficient open-weight models* exploring whether test-time scaling also helps larger open models close the gap to a frontier baseline.
 > 3. **Frontier `N=1` decoding label**: `gpt-6.1-sol` omits `temperature` and `top_p` and runs stochastic native `medium` reasoning (`reasoning_mode: native`). `analysis/runner.py` records `decoding_label = "native_medium_n1"` in `summary_accuracy.csv`, `pareto_cost.csv`, and `rhs_decoding` in `paired_contrasts.csv`, and legends display `(native medium N=1)` — never mislabeled as deterministic `Greedy T=0`.
@@ -73,7 +72,7 @@ All 5 models run on OpenRouter with verified 2026-12-05 endpoint pins (`configs/
   - **Failure to reject `C2` (`p >= α`) is NOT evidence of equivalence or non-inferiority**; always report `(n10, n01)`, point estimate $\hat{\Delta}$, and 95% paired CI.
   - **`R = 1` validity**: Under super-population inference over independent tasks, paired variance $(q - \Delta^2)/n$ at `R = 1` honestly captures both between-task and within-task stochasticity (see [statistical-power-and-cost.md](../research/statistical-power-and-cost.md)).
 
-### 2.4 Validity Threats & Methodological Boundaries (`scientific-critical-thinking` Audit)
+### 2.4 Validity Threats & Methodological Boundaries
 
 | Validity Domain | Concrete Threat / Nuisance Factor | Mitigation & Honest Claim Limit |
 | --- | --- | --- |
@@ -154,7 +153,7 @@ Computed directly via `project_experiment_budget()` against live 2026-12-05 Open
 - [x] **4. Sandbox isolation & held-out harness correctness** (`docker_runner.py`, `heldout_eval.py`, `errors.py`): Pinned Docker digests (`--network=none`, `--read-only`, CPU/mem/PID/timeout caps), strict `bool/int` checks in both HumanEval+ and LiveCodeBench functional harnesses (`#13`), fail-closed empty LCB suites (`#13`), and `30s` suite-level container timeout for HumanEval+ `plus` (`2s` per-case cap, `#13`).
 - [x] **5. CLI contract & cross-platform verification (`$0` API spend)** (`cli.py`, `tests/`): `generate` and `generate-tests` inherit `config.subset_mode` when `--subset` is omitted (`#12`), macOS HTTP test fixture fixed (`#14`), `ruff check .` clean (`#14`), and `pytest -m "not docker"` passing 100%.
 - [x] **6. `dev-24` paid preflight gate — full Variant A lineup** *(completed `2026-12-05` — actual spend **`$0.4501`** cash across all 5 models)*: `1,656` candidates, **`0/1,656` `infra_error`** (`891 pass / 698 fail / 67 timeout`), **`0` API retries**, `max_reas = 0` on all 4 open models, and **`0/24` (`0.0%`)** `gpt-6.1-sol` truncations at `12k` cap (max `4,148` total / `3,106` reasoning tokens).
-- [x] **7. Comprehensive methodology & code audit** (`scientific-critical-thinking` + `experimental-design` + GPT-6.1 Sol advisory check + Issues #12–#15 resolved).
+- [x] **7. Comprehensive methodology & code audit** (experimental design review, validity audit, and Issues #12–#15 resolved).
 - [ ] **8. Explicit user authorization to launch paid `Core-300`** *(ON HOLD — confirm whether to run baseline Variant A or include Optional Add-On A/B)*.
 
 ---

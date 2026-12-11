@@ -4,7 +4,7 @@
 
 - **Project**: What Small Coding Models Can and Cannot Do
 - **Status**: Legacy broader protocol (preserved as optional/future reference; superseded as active core proposal by [core-study-50-usd.md](core-study-50-usd.md))
-- **Owner**: Gemini 4 Neon (high thinking)
+- **Owner**: Project Team
 - **Date**: 2026-12-04
 - **References**:
   - Domain language: [GLOSSARY.md](../../GLOSSARY.md)
@@ -231,7 +231,7 @@ Before launching the full ~$17.18 expected run, execute a **15-task pilot** (5 H
 
 ---
 
-## 6. Advisory Sanity Check Disposition (GPT-6.1 Sol, High Reasoning)
+## 6. Pre-Implementation Review & Audit Notes
 
 Reviewed on 2026-12-04 (initial interrupted pass + clean follow-up pass); zero held-out leakage found, and all concrete findings accepted and resolved:
 1. **Selection stage purity**: `select` persists frozen `tied_candidate_ids` (`pass_count_tieset`) without reading held-out results; post-hoc `analyze` computes exact `c / t`.

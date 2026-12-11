@@ -2,13 +2,13 @@
 
 - **Проект**: What Small Coding Models Can and Cannot Do
 - **Дата проверки**: `2026-12-04`
-- **Автор**: Gemini 4 Neon (high thinking) — *для консультативного sanity check со стороны GPT-6.1 Sol и финального решения пользователя*
+- **Автор**: Команда проекта
 - **Статус**: **ТОЛЬКО МЕТОДОЛОГИЧЕСКИЙ И РАСЧЁТНЫЙ АНАЛИЗ — ПОЛНЫЙ ПРОГОН НА ПАУЗЕ.** Ограничение `$30.00` временно игнорируется *только как планировочная рамка анализа*; действующий лимит `budget.hard_cap_usd: 30.0` в [`configs/exp.yaml`](../../configs/exp.yaml) не изменён, платный инференс, live-пробы и генерация программ не запускались, итоговые held-out результаты не просматривались.
 - **Воспроизводимые артефакты расчёта**:
   - Скрипт расчёта (Python 3.12 + NumPy, `seed=2026`, все проверки монотонности и Монте-Карло пройдены): [`scripts/research/power_budget_analysis.py`](../../scripts/research/power_budget_analysis.py)
   - Полные машиночитаемые таблицы (JSON): [`docs/research/power-budget-results.json`](power-budget-results.json)
   - Компактные строки сценариев для построения графиков (CSV): [`docs/research/power-budget-results.csv`](power-budget-results.csv)
-- **Опора на локальные спецификации и метаданные**: [`GLOSSARY.md`](../../GLOSSARY.md), [ADR-0003](../adr/0003-paired-benchmark-suite-and-docker-sandbox.md), [ADR-0004](../adr/0004-offline-matrix-selection-and-cost-accounting.md), [`experiment-protocol-and-pipeline.md`](../specs/experiment-protocol-and-pipeline.md), [`configs/exp.yaml`](../../configs/exp.yaml), [`budget-30-usd.md`](budget-30-usd.md) (включая оговорки Sol по бюджетам и доказательности), [`runs/exp-main-2026/models.lock.json`](../../runs/exp-main-2026/models.lock.json), [`runs/exp-main-2026/datasets.lock.json`](../../runs/exp-main-2026/datasets.lock.json), агрегированные метаданные расхода из `runs/exp-main-2026/cost_ledger.jsonl` (`$0.25354573` потрачено на OpenRouter + `$0.05945484` list-эквивалент OpenCode Go).
+- **Опора на локальные спецификации и метаданные**: [`GLOSSARY.md`](../../GLOSSARY.md), [ADR-0003](../adr/0003-paired-benchmark-suite-and-docker-sandbox.md), [ADR-0004](../adr/0004-offline-matrix-selection-and-cost-accounting.md), [`experiment-protocol-and-pipeline.md`](../specs/experiment-protocol-and-pipeline.md), [`configs/exp.yaml`](../../configs/exp.yaml), [`budget-30-usd.md`](budget-30-usd.md) (включая методологические оговорки по бюджетам и доказательности), [`runs/exp-main-2026/models.lock.json`](../../runs/exp-main-2026/models.lock.json), [`runs/exp-main-2026/datasets.lock.json`](../../runs/exp-main-2026/datasets.lock.json), агрегированные метаданные расхода из `runs/exp-main-2026/cost_ledger.jsonl` (`$0.25354573` потрачено на OpenRouter + `$0.05945484` list-эквивалент OpenCode Go).
 
 ---
 

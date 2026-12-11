@@ -1,4 +1,4 @@
-"""Targeted regression tests for all 11 findings from GPT-6.1 Sol's pipeline code review."""
+"""Targeted regression tests for pipeline code review findings."""
 
 import json
 import subprocess

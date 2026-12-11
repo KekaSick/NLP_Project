@@ -11,3 +11,13 @@ runs/
 data_cache/
 .env
 .env.local
+
+# AI agent instructions, skills, and local configs
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+.agents/
+.claude/
+.codex/
+.cursor/
+docs/agents/

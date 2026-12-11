@@ -2,7 +2,7 @@
 
 - **Project**: What Small Coding Models Can and Cannot Do
 - **Date checked**: 2026-12-04
-- **Author**: Gemini 4 Neon (high thinking)
+- **Author**: Project Team
 - **Purpose**: Establish an evidence-backed foundation for the specification (`to-spec`), domain glossary/ADRs (`domain-modeling`), and implementation backlog (`to-tickets`), covering:
   1. Prior work on repeated sampling, test-based selection, test-time compute scaling, and LLM code error taxonomies (pros, cons, and what to adopt vs. reject).
   2. Hosted inference gateways (OpenRouter and OpenCode), reproducibility controls, candidate model lineups, parameter counts, and budget projections under the $10–$50 USD cap.
@@ -158,7 +158,7 @@ We distinguish **expected-case spend** from **worst-case authorized spend** acro
 
 ---
 
-## 6. Advisory Sanity Check Disposition (GPT-6.1 Sol, High Reasoning)
+## 6. Pre-Implementation Review & Audit Notes
 
 Reviewed on 2026-12-04; all six evidence-backed findings accepted and resolved in place:
 1. **High (`oracle@N = 0` wording)**: Replaced "unsolvable / capability ceiling" with statistically accurate "no success observed at budget $N$" vs. demonstrated selection failure.

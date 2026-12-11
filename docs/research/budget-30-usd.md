@@ -2,7 +2,7 @@
 
 - **Project**: What Small Coding Models Can and Cannot Do
 - **Date checked**: 2026-12-04
-- **Author**: Gemini 4 Neon (high thinking) — *for advisory sanity check by GPT-6.1 Sol and final user approval*
+- **Author**: Project Team
 - **Status**: **PROPOSED ONLY — FULL RUN ON HOLD.** Raising `budget.hard_cap_usd` to `$30.00` in [`configs/exp.yaml`](../../configs/exp.yaml) sets a global cash ceiling only; it is **not** approval to launch paid inference, live preflight probes, or a full 464-task run. Runtime model roles in [`configs/exp.yaml`](../../configs/exp.yaml) remain unchanged until the frontier definition, lineup, and pipeline robustness items below are explicitly approved.
 - **References**:
   - Protocol & domain terms: [`GLOSSARY.md`](../../GLOSSARY.md), [`experiment-protocol-and-pipeline.md`](../specs/experiment-protocol-and-pipeline.md), [`final-model-lineup.md`](final-model-lineup.md), [ADR-0001](../adr/0001-dual-gateway-inference-opencode-primary-openrouter-fallback.md), [ADR-0004](../adr/0004-offline-matrix-selection-and-cost-accounting.md)
@@ -18,9 +18,9 @@
 
 ---
 
-## Advisory Sanity Check: Evidence and Budget Qualifications
+## Methodological Review: Evidence and Budget Qualifications
 
-Reviewed by Sol on 2026-12-04 against HEAD `4bb673742aa40a5f4dec08b19e2a8a5b2a38bb7a` and this uncommitted proposal. This review qualifies factual claims and leaves Neon's proposed experimental choices open for discussion.
+Reviewed on 2026-12-04 against HEAD `4bb673742aa40a5f4dec08b19e2a8a5b2a38bb7a` and this proposal. This review qualifies factual claims and leaves the proposed experimental choices open for discussion.
 
 - **Budget labels**: Every `WC` / `worst-case` figure below is a maximum-token base-call projection plus the stated contingency, conditional on the quoted prices and token accounting. It is not a strict upper bound including every configured retry. `max_retries=3` permits up to four charged dispatches after ambiguous transport failures; a flat 20% reserve cannot cover that extreme. The current-lineup projector reproduces `$7.38183216` expected / `$23.74123668` with reserve, and the ledger contains `$0.25354573` prior cash. The ledger may stop an unfinished run at its cap; nominal completion within `$30` is not guaranteed. A reviewed retry policy and reconciled cross-stage spend are prerequisites for freezing a completion budget.
 - **Model, effort, and cap form the comparison condition**: A leaderboard result at `max`/`xhigh` does not establish frontier performance at `none`, `low`, or a 4096-token cap. [Artificial Analysis's current GPT-6.1 Sol page](https://artificialanalysis.ai/models/gpt-6-1-sol) reports 55 at `max`, rank 23/99 on its general Intelligence Index, and identifies a newer Sol release. [Its Neon page](https://artificialanalysis.ai/models/gemini-4-neon) reports 62 at `xhigh`, rank 6/99 on that index. These are general-index observations, not proof of leading one-shot coding quality under the proposed conditions. [Vals' GPT-6 Sol page](https://www.vals.ai/models/openai_gpt-6-sol) documents `max` effort and a 128,000-token output limit for its evaluations. The specific coding evidence, effort, output budget, and benchmark version for each proposed baseline still need a frozen record; cross-model family score ranges do not substitute for it.

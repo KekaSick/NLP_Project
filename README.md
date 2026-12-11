@@ -182,3 +182,14 @@ uv run nlp-eval evaluate-heldout --config configs/exp_lcb_thinking_ablation.yaml
 ```bash
 uv run python scripts/build_paper_artifacts.py --runs-dir runs
 ```
+
+---
+
+## AI Usage Disclosure
+
+Generative AI coding and research assistants were used during project development:
+
+- **Gemini 4 Neon** (primary development, analysis, and drafting agent via Antigravity / Redivo Code) assisted with protocol documentation, Python evaluation pipeline implementation, unit/leakage-isolation tests, figure-generation scripts, and LaTeX manuscript editing.
+- **GPT-6.1 Sol** (advisory review agent) provided supplementary sanity checks and methodology/code reviews on specifications and pipeline artifacts.
+
+Workflow agents were strictly separated from the locked experimental inference runs on OpenRouter (where `gpt-6.1-sol` was evaluated independently via API as the operational frontier reference baseline). All authors (Makar Verzhbitskiy, Ilmir Kuzahmetov, and Anastasia Podolyakina) reviewed, tested, verified, and take full responsibility for the methodology, code, manual Tier-2 error audit, and all reported results.

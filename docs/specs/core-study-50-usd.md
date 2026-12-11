@@ -35,7 +35,7 @@ All 5 models run on OpenRouter with verified 2026-12-05 endpoint pins (`configs/
 | Model ID | Role | Family & Release | Arch & Params (Total / Active Non-Emb) | OpenRouter Pin & Quant | Mode & Cap | Runs / Task |
 | --- | --- | --- | --- | --- | --- | --- |
 | `qwen3.5-9b` | `small_primary` *(confirmatory)* | Alibaba Qwen3.5 (`2026-03`) | Dense · `9.65B / 7.17B` | `deepinfra/bf16/flex` (`bf16`) | Non-thinking (`2,048`) | `1` greedy + `16` sampled + `2` self-tests + **iterative repair (`B=1..5`, 2 regimes)** |
-| `nemotron-3.5-super-vl` | `small_secondary` *(exploratory)* | NVIDIA Nemotron 3.5 (`2026-10`) | Sparse MoE · `120B / 12B` active | `darkbloom/nvfp4` (`nvfp4`) | Non-thinking (`2,048`) | `1` greedy + `16` sampled + `2` self-tests |
+| `nemotron-3.5-super-vl` | `small_secondary` *(exploratory)* | NVIDIA Nemotron 3.5 (`2026-10`) | Sparse MoE · `120B / 12B` active | `deepinfra/fp4` (`fp4`; migrated from `darkbloom/nvfp4` after HTTP 429) | Non-thinking (`2,048`) | `1` greedy + `16` sampled + `2` self-tests |
 | `gemma-4-31b-it` | `small_secondary` *(exploratory)* | Google Gemma 4 (`2026-04`) | Dense · `31.3B / 29.9B` | `coreweave/fp4` (`fp4`) | Non-thinking (`2,048`) | `1` greedy + `16` sampled + `2` self-tests |
 | `tencent-hy3` | `small_secondary` *(exploratory)* | Tencent Hy3 (`2026-07`) | Sparse MoE · `295B / 21B` active | `tencent/fp8` (`fp8`, `top_p` omitted) | Non-thinking (`2,048`) | `1` greedy + `16` sampled + `2` self-tests |
 | `gpt-6.1-sol` | `large_frontier` *(operational ref)* | OpenAI (`2026`) | Closed frontier (USD axis only) | `openai/flex` (`unknown`) | **Native `medium` (`12,288`)**, stochastic `N=1` | `1` native single attempt |
@@ -154,7 +154,7 @@ Computed directly via `project_experiment_budget()` against live 2026-12-05 Open
 - [x] **5. CLI contract & cross-platform verification (`$0` API spend)** (`cli.py`, `tests/`): `generate` and `generate-tests` inherit `config.subset_mode` when `--subset` is omitted (`#12`), macOS HTTP test fixture fixed (`#14`), `ruff check .` clean (`#14`), and `pytest -m "not docker"` passing 100%.
 - [x] **6. `dev-24` paid preflight gate — full Variant A lineup** *(completed `2026-12-05` — actual spend **`$0.4501`** cash across all 5 models)*: `1,656` candidates, **`0/1,656` `infra_error`** (`891 pass / 698 fail / 67 timeout`), **`0` API retries**, `max_reas = 0` on all 4 open models, and **`0/24` (`0.0%`)** `gpt-6.1-sol` truncations at `12k` cap (max `4,148` total / `3,106` reasoning tokens).
 - [x] **7. Comprehensive methodology & code audit** (experimental design review, validity audit, and Issues #12–#15 resolved).
-- [ ] **8. Explicit user authorization to launch paid `Core-300`** *(ON HOLD — confirm whether to run baseline Variant A or include Optional Add-On A/B)*.
+- [x] **8. Explicit user authorization & execution of paid `Core-300`** *(COMPLETED `2026-12-06` — Variant A + Add-On A actual spend `$4.8025` + exploratory `LiveCodeBench` thinking ablation `$1.0651`, zero infrastructure errors; see `results/` and `paper/main.pdf`)*.
 
 ---
 

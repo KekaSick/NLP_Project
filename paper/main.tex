@@ -198,14 +198,14 @@ Test gaming or hardcoding & 0 (0.0\%) & 0 & 0 & 0 \\
 
 \begin{figure*}[t]
   \centering
-  \includegraphics[width=0.71\textwidth]{figures/error_decomposition.png}
+  \includegraphics[width=0.67\textwidth]{figures/error_decomposition.png}
   \caption{Core-300 failure analysis: (a) outcome and failure decomposition at \texttt{CodeT@16} ($n{=}300$), showing that generation misses dominate and confident wrong consensus (CWC) accounts for 72--100\% of selection failures; (b) blinded manual semantic taxonomy by domain ($n{=}60$).}
   \label{fig:errors}
 \end{figure*}
 
 \begin{figure*}[t]
   \centering
-  \includegraphics[width=0.71\textwidth]{figures/pareto_frontier.png}
+  \includegraphics[width=0.67\textwidth]{figures/pareto_frontier.png}
   \caption{Core-300 cost--accuracy frontiers ($n{=}300$): (a) realized API USD including post-hoc visible-test cascade, combined-test cascade (hollow blue $\times$), domain router, and USD Pareto frontier (dotted); (b) nominal active inference FLOPs, where 12B-active \texttt{nemotron-3.5} uses $\sim 3\times$ fewer FLOPs than 31B-dense \texttt{gemma-4-31b-it} and dominates 21B-active \texttt{tencent-hy3}.}
   \label{fig:pareto}
 \end{figure*}
@@ -273,7 +273,7 @@ Figure~\ref{fig:pareto} and Table~\ref{tab:pareto} report cost efficiency on Cor
 
 \begin{figure*}[t]
   \centering
-  \includegraphics[width=0.71\textwidth]{figures/lcb_thinking_crossover.png}
+  \includegraphics[width=0.62\textwidth]{figures/lcb_thinking_crossover.png}
   \caption{Exploratory \textsc{LiveCodeBench} thinking ablation ($n{=}120$, 12k cap): (a) parallel \texttt{CodeT@16} leads on Tier-1 models while serial thinking surges on Tier-2 (\texttt{tencent-hy3}: +20.8 pp); (b) 12k truncation drops from $\sim$41\% to $\sim$15\% with cost per 1,000 solved tasks.}
   \label{fig:thinking}
 \end{figure*}
@@ -321,8 +321,10 @@ Several constraints qualify these conclusions. First, model families, pretrainin
 \section{Conclusion}
 We evaluated what small open-weight coding models can and cannot achieve through test-time compute under strict test isolation. Multi-sample execution filtering delivers significant accuracy gains for a 9B model (+11.33 pp) and a 31B open model already matches \texttt{gpt-6.1-sol} at $N{=}1$ on library-heavy \textsc{BigCodeBench-Hard} at $10\times$ lower cost, enabling cost-effective visible-test cascades and domain routing. On competitive algorithmic tasks, however, brute-force parallel sampling is USD-dominated and serial reasoning exhibits a sharp scale threshold (helping 21--31B models while hurting 9--12B models), leaving a persistent $\sim$20 pp capacity wall below the frontier. Closing this gap will require stronger base-model algorithmic reasoning and higher-fidelity verification signals rather than larger candidate pools alone.
 
-\section*{Team Contributions}
-{\small\noindent\textbf{Makar Verzhbitskiy}, \textbf{Ilmir Kuzahmetov}, and \textbf{Anastasia Podolyakina} jointly designed the protocol and leakage-isolated pipeline, ran the Core-300, iterative repair, and \textsc{LiveCodeBench} thinking experiments, performed the statistical, cost, and error analyses, and wrote the paper. All authors verified the final code, data, and manuscript and share full responsibility.}
+\section*{Contributions and AI Usage Disclosure}
+{\small\noindent\textbf{Team Contributions.} \textbf{Makar Verzhbitskiy}, \textbf{Ilmir Kuzahmetov}, and \textbf{Anastasia Podolyakina} jointly designed the protocol and leakage-isolated pipeline, ran the Core-300, repair, and \textsc{LiveCodeBench} thinking experiments, performed the statistical, cost, and error analyses, and wrote the paper.
+
+\smallskip\noindent\textbf{AI Usage Disclosure.} Generative AI assistants---\textbf{Gemini~4 Neon} (primary development and drafting agent in Antigravity) and \textbf{GPT-6.1 Sol} (advisory methodology/code review)---assisted with pipeline code, tests, figure scripts, and manuscript editing, strictly separated from the locked OpenRouter runs (where \texttt{gpt-6.1-sol} served independently as the frontier reference). All authors verified and take full responsibility for the methodology, code, manual audit, and results.}
 
 \clearpage
 \bibliographystyle{abbrvnat}

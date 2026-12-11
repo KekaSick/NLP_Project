@@ -198,14 +198,14 @@ Test gaming or hardcoding & 0 (0.0\%) & 0 & 0 & 0 \\
 
 \begin{figure*}[t]
   \centering
-  \includegraphics[width=0.67\textwidth]{figures/error_decomposition.png}
+  \includegraphics[width=0.63\textwidth]{figures/error_decomposition.png}
   \caption{Core-300 failure analysis: (a) outcome and failure decomposition at \texttt{CodeT@16} ($n{=}300$), showing that generation misses dominate and confident wrong consensus (CWC) accounts for 72--100\% of selection failures; (b) blinded manual semantic taxonomy by domain ($n{=}60$).}
   \label{fig:errors}
 \end{figure*}
 
 \begin{figure*}[t]
   \centering
-  \includegraphics[width=0.67\textwidth]{figures/pareto_frontier.png}
+  \includegraphics[width=0.63\textwidth]{figures/pareto_frontier.png}
   \caption{Core-300 cost--accuracy frontiers ($n{=}300$): (a) realized API USD including post-hoc visible-test cascade, combined-test cascade (hollow blue $\times$), domain router, and USD Pareto frontier (dotted); (b) nominal active inference FLOPs, where 12B-active \texttt{nemotron-3.5} uses $\sim 3\times$ fewer FLOPs than 31B-dense \texttt{gemma-4-31b-it} and dominates 21B-active \texttt{tencent-hy3}.}
   \label{fig:pareto}
 \end{figure*}
@@ -266,14 +266,14 @@ Figure~\ref{fig:pareto} and Table~\ref{tab:pareto} report cost efficiency on Cor
 
 \begin{figure}[t]
   \centering
-  \includegraphics[width=0.73\linewidth]{figures/repair_overfit_curves.png}
+  \includegraphics[width=0.68\linewidth]{figures/repair_overfit_curves.png}
   \caption{Exploratory iterative repair on \texttt{qwen3.5-9b} across turns 0--4: mean selection pass rate ($k/M$, dashed) vs.\ held-out pass rate (solid). Shaded region shows the widening overfitting gap on visible tests ($n{=}198$, 18.9 pp by turn~4); self-tests ($n{=}299$) trigger 9.17\% held-out regressions.}
   \label{fig:repair}
 \end{figure}
 
 \begin{figure*}[t]
   \centering
-  \includegraphics[width=0.62\textwidth]{figures/lcb_thinking_crossover.png}
+  \includegraphics[width=0.58\textwidth]{figures/lcb_thinking_crossover.png}
   \caption{Exploratory \textsc{LiveCodeBench} thinking ablation ($n{=}120$, 12k cap): (a) parallel \texttt{CodeT@16} leads on Tier-1 models while serial thinking surges on Tier-2 (\texttt{tencent-hy3}: +20.8 pp); (b) 12k truncation drops from $\sim$41\% to $\sim$15\% with cost per 1,000 solved tasks.}
   \label{fig:thinking}
 \end{figure*}
@@ -313,18 +313,18 @@ The 120-task thinking ablation (480 calls, \$1.065, zero retries or errors; Tabl
 \section{Discussion and Limitations}
 
 \subsection{Interpretation and Practical Implications}
-Three broader mechanisms unify our results. First, small open-weight models are limited far more by algorithmic synthesis capacity and specification adherence than by Python syntax. Because 77--87\% of residual errors are generation misses and \texttt{Oracle@16} still lags \texttt{gpt-6.1-sol}, better test selectors alone cannot close the frontier gap on hard algorithmic tasks. Second, verification quality limits both parallel and sequential test-time compute: consensus weighting amplifies correlated bugs (confident wrong consensus drives 72--100\% of selection failures), visible tests incentivize overfitting during repair, and faulty self-tests actively corrupt correct code. Third, test-time compute must match both domain and parameter scale: under 2026 API pricing, brute-force parallel sampling is economically dominated by routing or cascading with a cheap $N{=}1$ open model on library-heavy tasks, while serial reasoning pays off only once active scale is large enough (21--31B) to avoid severe 12k-token truncation.
+Three broader mechanisms unify our results. First, small open-weight models are limited far more by algorithmic synthesis capacity and specification adherence than by Python syntax. Because 77--87\% of residual errors are generation misses and \texttt{Oracle@16} still lags \texttt{gpt-6.1-sol}, better selectors alone cannot close the algorithmic frontier gap. Second, verification quality limits both parallel and sequential test-time compute: consensus weighting amplifies correlated bugs (confident wrong consensus drives 72--100\% of selection failures), visible tests incentivize overfitting during repair, and faulty self-tests actively corrupt correct code. Third, test-time compute must match both domain and parameter scale: under 2026 API pricing, brute-force parallel sampling is economically dominated by routing or cascading with a cheap $N{=}1$ open model on library-heavy tasks, while serial reasoning pays off only once active scale is large enough (21--31B) to avoid severe 12k-token truncation.
 
 \subsection{Limitations and Threats to Validity}
-Several constraints qualify these conclusions. First, model families, pretraining corpora, and serving quantizations (\texttt{bf16}, \texttt{fp4}, \texttt{fp8}) co-vary with dense versus MoE architecture, making cross-model contrasts observational rather than causal; strictly, \texttt{qwen3.5-9b} anchors the $\le$10B small-model regime while the larger open models map mid-scale behavior. Second, all three benchmarks (\texttt{test5+test6} for \textsc{LiveCodeBench} v6) predate 2026 training cutoffs, so residual pretraining overlap cannot be ruled out. Third, our manual audit ($n{=}60$, $n{=}7$ \textsc{LiveCodeBench}) used two-pass team consensus rather than independent double coding (no inter-rater $\kappa$). Fourth, \texttt{nemotron-3.5-super-vl} migrated from \texttt{darkbloom/nvfp4} to \texttt{deepinfra/fp4} after HTTP 429 rate limits (all evaluated outputs come strictly from \texttt{deepinfra/fp4}; \$0.0537 aborted spend is logged), and \texttt{gpt-6.1-sol} lacks deterministic $T{=}0$ decoding and serves as an operational native reference. Finally, \emph{generation misses} reflect zero observed successes within $N{=}16$ rather than impossibility as $N{\to}\infty$, and nominal active FLOPs omit quantization and memory-bandwidth effects.
+Several constraints qualify our conclusions. First, we intentionally isolate single-file synthesis and test-time compute from multi-file agentic benchmarks (e.g., SWE-bench, Terminal-Bench), where tool calling, repo navigation, and long-context scaffolds confound base code generation; extending this study to interactive agents is future work. Relatedly, \textsc{BigCodeBench-Hard} Complete enforces strict one-shot API/spec contracts without terminal feedback, capping even \texttt{gpt-6.1-sol} at 41.7\% (matching our audit's 89\% spec/API error share), so 31B--frontier parity reflects one-shot synthesis rather than multi-turn agentic engineering. Second, model families, corpora, and quantizations (\texttt{bf16}, \texttt{fp4}, \texttt{fp8}) co-vary with dense vs.\ MoE architecture, making cross-model contrasts observational (\texttt{qwen3.5-9b} anchors $\le$10B; larger models map mid-scale). Third, all benchmarks (\textsc{LiveCodeBench} v6 \texttt{test5+test6}) predate 2026 cutoffs, so pretraining overlap remains possible. Fourth, the manual audit ($n{=}60$, $n{=}7$ \textsc{LiveCodeBench}) used two-pass team consensus rather than independent double coding (no $\kappa$). Fifth, \texttt{nemotron-3.5} migrated from \texttt{darkbloom/nvfp4} to \texttt{deepinfra/fp4} after HTTP 429 limits (all evaluated outputs come from \texttt{deepinfra/fp4}; \$0.0537 aborted spend logged), and \texttt{gpt-6.1-sol} uses stochastic native reasoning rather than deterministic $T{=}0$. Finally, \emph{generation misses} denote zero passes in $N{=}16$ rather than impossibility as $N{\to}\infty$, and active FLOPs omit quantization and bandwidth effects.
 
 \section{Conclusion}
-We evaluated what small open-weight coding models can and cannot achieve through test-time compute under strict test isolation. Multi-sample execution filtering delivers significant accuracy gains for a 9B model (+11.33 pp) and a 31B open model already matches \texttt{gpt-6.1-sol} at $N{=}1$ on library-heavy \textsc{BigCodeBench-Hard} at $10\times$ lower cost, enabling cost-effective visible-test cascades and domain routing. On competitive algorithmic tasks, however, brute-force parallel sampling is USD-dominated and serial reasoning exhibits a sharp scale threshold (helping 21--31B models while hurting 9--12B models), leaving a persistent $\sim$20 pp capacity wall below the frontier. Closing this gap will require stronger base-model algorithmic reasoning and higher-fidelity verification signals rather than larger candidate pools alone.
+We evaluated what small open-weight coding models can and cannot achieve through test-time compute under strict test isolation. Multi-sample execution filtering delivers significant accuracy gains for a 9B model (+11.33 pp) and a 31B open model already matches \texttt{gpt-6.1-sol} at $N{=}1$ on library-heavy \textsc{BigCodeBench-Hard} at $10\times$ lower cost, enabling cost-effective visible-test cascades and domain routing. On competitive algorithmic tasks, however, brute-force parallel sampling is USD-dominated and serial reasoning exhibits a sharp scale threshold (helping 21--31B models while hurting 9--12B models), leaving a persistent $\sim$20 pp capacity wall below the frontier. Closing this gap requires stronger algorithmic reasoning and higher-fidelity verification rather than larger candidate pools alone.
 
 \section*{Contributions and AI Usage Disclosure}
 {\small\noindent\textbf{Team Contributions.} \textbf{Makar Verzhbitskiy}, \textbf{Ilmir Kuzahmetov}, and \textbf{Anastasia Podolyakina} jointly designed the protocol and leakage-isolated pipeline, ran the Core-300, repair, and \textsc{LiveCodeBench} thinking experiments, performed the statistical, cost, and error analyses, and wrote the paper.
 
-\smallskip\noindent\textbf{AI Usage Disclosure.} Generative AI assistants---\textbf{Gemini~4 Neon} (primary development and drafting agent in Antigravity) and \textbf{GPT-6.1 Sol} (advisory methodology/code review)---assisted with pipeline code, tests, figure scripts, and manuscript editing, strictly separated from the locked OpenRouter runs (where \texttt{gpt-6.1-sol} served independently as the frontier reference). All authors verified and take full responsibility for the methodology, code, manual audit, and results.}
+\smallskip\noindent\textbf{AI Usage Disclosure.} Generative AI assistants---\textbf{Gemini~4 Neon} (development/drafting in Antigravity) and \textbf{GPT-6.1 Sol} (advisory review)---assisted with pipeline code, tests, figure scripts, and manuscript editing, strictly separated from the locked OpenRouter runs (where \texttt{gpt-6.1-sol} served independently as the frontier reference). All authors verified and take full responsibility for methodology, code, manual audit, and results.}
 
 \clearpage
 \bibliographystyle{abbrvnat}

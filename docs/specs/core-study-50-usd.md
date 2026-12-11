@@ -1,7 +1,7 @@
 # Core Study Specification: `$50` Focused Protocol (`Core-300`, Variant A)
 
 - **Project**: What Small Coding Models Can and Cannot Do
-- **Status**: **READY FOR SERIAL `Core-300` LAUNCH PENDING EXPLICIT USER AUTHORIZATION** (`dev-24` validation gate passed on `2026-12-05`; paid `Core-300` execution remains **ON HOLD** until user approval).
+- **Status**: **COMPLETED (`2026-12-06`)** — `dev-24` (`$0.4501`), `Core-300` + Add-On A (`$4.8025`), and isolated `LiveCodeBench` thinking ablation (`$1.0651`) executed with zero infrastructure errors; see compiled report in `paper/main.pdf` and aggregated tables in `results/`.
 - **Date updated**: `2026-12-05` (synced across all sections after `scientific-critical-thinking`, `experimental-design`, and pre-launch code-review audit of Issues #12–#15).
 - **Owner**: Gemini 4 Neon (high thinking) — *advisory sanity check by GPT-6.1 Sol; final authority rests with the user*.
 - **References**:

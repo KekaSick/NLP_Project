@@ -2,7 +2,7 @@
 name = "nlp-eval"
 version = "0.1.0"
 description = "Reproducible evaluation pipeline for What Small Coding Models Can and Cannot Do"
-readme = "AGENTS.md"
+readme = "README.md"
 requires-python = ">=3.11,<3.14"
 dependencies = [
     "httpx>=0.28,<1",

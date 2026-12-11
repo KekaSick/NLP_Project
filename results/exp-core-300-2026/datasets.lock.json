@@ -1,0 +1,31 @@
+{
+  "schema_version": "1.0",
+  "locked_at_utc": "2026-12-05T10:35:21.535063Z",
+  "seed": 2026,
+  "benchmarks": [
+    {
+      "benchmark": "humaneval_plus",
+      "source_id": "evalplus/humanevalplus",
+      "revision_or_tag": "v0.1.10",
+      "task_instance_count": 60,
+      "visible_tests_coverage": 0.45,
+      "manifest_sha256": "7d735f4c794d0da4c89bce762e88b6a1be8a03e51385119207cfcd8da2143494"
+    },
+    {
+      "benchmark": "bigcodebench_hard",
+      "source_id": "bigcode/bigcodebench-hard",
+      "revision_or_tag": "v0.1.4@298d2cc7b966",
+      "task_instance_count": 120,
+      "visible_tests_coverage": 0.425,
+      "manifest_sha256": "7b08c985a4401db7c46fbe7af5613061321f7d2e22e9be88ff3de98caea4c828"
+    },
+    {
+      "benchmark": "livecodebench",
+      "source_id": "livecodebench/code_generation_lite",
+      "revision_or_tag": "release_v6@0fe84c3912ea",
+      "task_instance_count": 120,
+      "visible_tests_coverage": 1.0,
+      "manifest_sha256": "7415e44f666d616f5dfa0541e67b1f27bb70e419419c74df23b557c82d845c89"
+    }
+  ]
+}

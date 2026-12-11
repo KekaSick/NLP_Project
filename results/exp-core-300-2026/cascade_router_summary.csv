@@ -1,0 +1,4 @@
+strategy,gate_regime,tasks,solved,accuracy,escalated_tasks,escalation_rate,realized_usd,usd_per_task,usd_per_solved_task,usd_delta_vs_frontier_pct
+cascade_gemma_n1_to_gpt_native_visible,native_visible,300,217,0.7233,163,0.5433,0.51714,0.001724,0.002383,-24.04
+cascade_gemma_n1_to_gpt_combined,combined,300,220,0.7333,167,0.5567,0.665539,0.002218,0.003025,-2.24
+domain_router_bcb_gemma_else_gpt,benchmark_domain,300,223,0.7433,180,0.6,0.443744,0.001479,0.00199,-34.82

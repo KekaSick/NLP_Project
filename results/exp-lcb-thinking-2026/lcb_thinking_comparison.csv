@@ -1,0 +1,5 @@
+model_id,greedy_n1_lcb,codet16_lcb,oracle16_lcb,thinking_n1_lcb,thinking_minus_codet16,mcnemar_vs_codet16_n10,mcnemar_vs_codet16_n01,mcnemar_vs_codet16_p,thinking_minus_gpt,mcnemar_vs_gpt_n10,mcnemar_vs_gpt_n01,mcnemar_vs_gpt_p,thinking_lcb_usd,thinking_usd_per_solved,codet16_lcb_usd,codet16_usd_per_solved,avg_reasoning_tokens,truncated_count,infra_error_count
+qwen3.5-9b,0.3667,0.5417,0.5917,0.4167,-0.125,2,17,0.000729,-0.5417,0,65,0.0,0.1101,0.002202,0.3383,0.005204,6474.4,49,0
+nemotron-3.5-super-vl,0.5333,0.625,0.7167,0.55,-0.075,4,13,0.049042,-0.4083,0,49,0.0,0.3947,0.00598,0.5774,0.007699,6317.6,50,0
+tencent-hy3,0.475,0.55,0.6667,0.7583,0.2083,26,1,0.0,-0.2,0,24,0.0,0.3251,0.003573,0.3379,0.00512,4816.1,18,0
+gemma-4-31b-it,0.65,0.725,0.8,0.7417,0.0167,8,6,0.790527,-0.2167,0,26,0.0,0.2348,0.002638,0.6979,0.008022,5178.2,19,0

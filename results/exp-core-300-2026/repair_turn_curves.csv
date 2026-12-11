@@ -1,0 +1,11 @@
+model_id,selection_regime,n_tasks,turn,selection_all_pass_rate,mean_selection_test_rate,heldout_pass_rate,overfit_gap_km
+qwen3.5-9b,native_visible,198,0,0.5202,0.5568,0.4141,0.1427
+qwen3.5-9b,native_visible,198,1,0.596,0.6237,0.4697,0.154
+qwen3.5-9b,native_visible,198,2,0.6364,0.6641,0.4848,0.1793
+qwen3.5-9b,native_visible,198,3,0.6465,0.6726,0.4899,0.1827
+qwen3.5-9b,native_visible,198,4,0.6465,0.6789,0.4899,0.189
+qwen3.5-9b,self_generated,299,0,0.2341,0.5721,0.4147,0.1574
+qwen3.5-9b,self_generated,299,1,0.2809,0.6097,0.4582,0.1515
+qwen3.5-9b,self_generated,299,2,0.291,0.6242,0.4749,0.1493
+qwen3.5-9b,self_generated,299,3,0.2943,0.6229,0.4682,0.1546
+qwen3.5-9b,self_generated,299,4,0.2977,0.6398,0.4816,0.1582

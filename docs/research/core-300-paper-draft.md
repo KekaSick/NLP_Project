@@ -1,6 +1,6 @@
 # What Small Coding Models Can and Cannot Do: Test-Time Scaling, Cost-Accuracy Trade-Offs, Iterative Repair, and the Reasoning Crossover
 
-**Status:** Draft v1 (populated with verified `Core-300` + Add-On A + `LiveCodeBench` Thinking Ablation data; Tier-2 60-case human annotation slots marked `[TODO: Tier-2]`)  
+**Status:** Final draft (populated with verified `Core-300` + Add-On A + `LiveCodeBench` Thinking Ablation + manually verified Tier-2 60-case audit; see compiled LaTeX report in `paper/main.pdf`)  
 **Study IDs:** `exp-core-300-2026` (confirmatory) & `exp-lcb-thinking-2026` (exploratory follow-up)  
 **Primary Artifacts:** `runs/exp-core-300-2026/analysis/`, `runs/exp-lcb-thinking-2026/analysis/`
 
@@ -13,7 +13,7 @@ We investigate the empirical capabilities, failure modes, and economic limits of
 Our findings reveal four sharp boundaries:
 1. **Task-domain divergence:** On library-intensive engineering tasks (`BigCodeBench-Hard`), `gemma-4-31b-it` already ties `gpt-6.1-sol` at `Greedy N=1` (**41.7% vs. 41.7%**) at **10× lower cost per task**, and all four open models reach **86.7–91.7%** on `HumanEval+`. Nearly the entire aggregate frontier gap (**−10.3 to −21.7 pp**) concentrates in competitive algorithmic reasoning (`LiveCodeBench`: **54.2–72.5%** vs. **95.8%**).
 2. **Test-time scaling works, yet hits a generation ceiling and confident wrong consensus:** On primary small model `qwen3.5-9b`, `CodeT@16 (combined)` significantly outperforms `Greedy N=1` (**C1: +11.33 pp**, 95% CI `[+7.67, +15.67]`, `n10=39, n01=5`, exact McNemar $p_{\text{Holm}} < 10^{-6}$), but remains far below `gpt-6.1-sol` (**C2: −21.67 pp**, `n10=7, n01=72`, $p_{\text{Holm}} < 10^{-6}$). Across open models, **75–87%** of residual errors are *Generation Misses* (no passing candidate observed within $N=16$), while **72–100%** of *Selection Failures* stem from *Confident Wrong Consensus*.
-3. **API Pareto inversion and practical cascades:** At 2026 API pricing, brute-force `CodeT@16` makes all four open models **more expensive per solved task** (`$0.00355–$0.00704`) than a single call to `gpt-6.1-sol` (`$0.00305`). Conversely, `N=1` small models (`$0.00026–$0.00043/solved`) and a test-gated cascade (`gemma-4-31b-it N=1 → gpt-6.1-sol`: **73.3% accuracy**, **−20% USD**, `$0.00248/solved`) are genuinely Pareto-optimal.
+3. **API Pareto inversion and practical cascades:** At 2026 API pricing, brute-force `CodeT@16` makes all four open models **more expensive per solved task** (`$0.00355–$0.00704`) than a single call to `gpt-6.1-sol` (`$0.00305`). Conversely, `N=1` small models (`$0.00026–$0.00043/solved`), a zero-overhead native-visible test-gated cascade (`gemma-4-31b-it N=1 → gpt-6.1-sol`: **72.3% accuracy**, **−24.0% exact realized USD**, `$0.00238/solved`), and a domain router (**74.3% accuracy**, **−34.8% USD**, `$0.00199/solved`) are genuinely Pareto-optimal.
 4. **Asymmetric repair risks and a scale × reasoning crossover:** Under iterative repair (`B=1..5` on `qwen3.5-9b`), real visible tests outperform matched-budget parallel `CodeT` (**49.0% vs. 47.9%**) with `0%` held-out regression but trigger **10.5% selection overfitting** and **7.4% AST-detected gaming flags**; self-generated tests avoid overt gaming (`1.8%`) yet induce **9.2% held-out regressions** by corrupting initially correct code. Finally, an isolated exploratory `LiveCodeBench` thinking ablation (`12k` token cap, `$1.07`) uncovers a striking crossover: Tier-1 models (`9–12B` active) suffer **~41% truncation/overthinking collapse**, letting parallel `CodeT@16` beat `Thinking N=1` by **+7.5 to +12.5 pp** ($p \le 0.049$), whereas Tier-2 models (`21–31B` active) unlock serial reasoning—lifting `tencent-hy3` by **+20.8 pp** over `CodeT@16` (**75.8%**, $p = 4.2 \times 10^{-7}$) and cutting `gemma-4-31b-it` cost 3× (`$0.00264/solved`)—yet leaving a **~20 pp** capacity gap (`n10 = 0` vs. `gpt-6.1-sol` across all four models).
 
 ---
@@ -133,18 +133,20 @@ Exploratorily, all three secondary open models also gain significantly from `Cod
 |---|---:|---:|---:|---:|---:|
 | `qwen3.5-9b` (`greedy_n1`) | 0.4133 | `$0.0325` | `$0.000108` | **`$0.000262`** | 1.0× |
 | `tencent-hy3` (`greedy_n1`) | 0.5167 | `$0.0399` | `$0.000133` | **`$0.000257`** | 1.0× |
+| `nemotron-3.5-super-vl` (`greedy_n1`) | 0.5400 | `$0.0700` | `$0.000233` | `$0.000432` | 1.0× |
 | `gemma-4-31b-it` (`greedy_n1`) | 0.6100 | `$0.0679` | `$0.000226` | **`$0.000371`** | 1.0× |
 | `qwen3.5-9b` (`CodeT@16 combined`) | 0.5267 | `$0.5605` | `$0.001868` | `$0.003547` | 17.3× |
 | `tencent-hy3` (`CodeT@16 combined`) | 0.5533 | `$0.6140` | `$0.002047` | `$0.003699` | 15.4× |
 | `gemma-4-31b-it` (`CodeT@16 combined`) | 0.6400 | `$1.1772` | `$0.003924` | `$0.006131` | 17.3× |
 | `nemotron-3.5-super-vl` (`CodeT@16 combined`) | 0.5867 | `$1.2394` | `$0.004131` | `$0.007042` | 17.7× |
 | `gpt-6.1-sol` (`native_medium_n1`) | **0.7433** | `$0.6808` | `$0.002269` | **`$0.003053`** | 1.0× |
-| *Post-hoc test-gated cascade (`gemma N=1 → gpt`)* | **0.7333** | `$0.5447` | `$0.001816` | **`$0.002476`** | — |
+| *Post-hoc test-gated cascade (`gemma N=1 → gpt`, native visible)* | 0.7233 | `$0.5171` | `$0.001724` | **`$0.002383`** | — |
+| *Post-hoc test-gated cascade (`gemma N=1 → gpt`, combined)* | **0.7333** | `$0.6655` | `$0.002218` | `$0.003025` | — |
 | *Post-hoc domain router (`gemma BCB-Hard`, `gpt HE+/LCB`)* | **0.7433** | `$0.4437` | `$0.001479` | **`$0.001990`** | — |
 
 - **USD Pareto Inversion:** At $N=1$, small models are **7–12× cheaper per solved task** than `gpt-6.1-sol`. At $N=16$, however, 16 samples plus 2 self-test calls push every open model's cost per solved task (`$0.00355–$0.00704`) **above** a single frontier call (`$0.00305`) at `10–22 pp` lower accuracy.
 - **Active FLOPs Frontier (`pareto_flops.png`):** On compute rather than API list price, `nemotron-3.5-super-vl` (`12B` active MoE) uses ~3× fewer active FLOPs than `gemma-4-31b-it` at `N=16` and dominates `tencent-hy3` (`21B` active MoE) across all budgets, while `gemma-4-31b-it` `Greedy N=1` dominates higher-FLOP `qwen3.5-9b` and `tencent-hy3` configurations.
-- **Cascading beats brute-force sampling:** Accepting `gemma-4-31b-it` `Greedy N=1` whenever all selection tests pass and escalating the remaining `55.7%` (`167/300`) to `gpt-6.1-sol` recovers **73.33% accuracy** (`−1.0 pp` from frontier) while lowering cost by **20%** (`$0.00248/solved`).
+- **Cascading beats brute-force sampling (exact task-level realized cost):** Accepting `gemma-4-31b-it` `Greedy N=1` whenever all free `native_visible` tests pass and escalating the remaining `54.3%` (`163/300`) to `gpt-6.1-sol` recovers **72.33% accuracy** (`−2.0 pp`) while lowering realized USD by **24.0%** (`$0.5171`, `$0.00238/solved`). Adding self-test gating (`combined`) reaches **73.33%** (`167/300` escalated), but self-test generation (`+$0.0979`) plus hardness-correlated frontier costs (`$0.00299/task` on escalated vs. `$0.00136/task` on non-escalated tasks) increases realized spend to `$0.6655` (`−2.2%`, `$0.00303/solved`). A domain router (`gemma` on `BigCodeBench-Hard`, `gpt-6.1-sol` on `HE+/LCB`) preserves exact **74.33%** accuracy at **−34.8% USD** (`$0.4437`, `$0.00199/solved`).
 
 ---
 
@@ -198,6 +200,6 @@ To separate **model parameter capacity** from **test-time serial reasoning** on 
 
 ## 8. Reproducibility & Artifacts
 
-- **Code & configs:** Branch `fix/issues-12-15-core-300` (`configs/exp_core_300.yaml`, `configs/exp_lcb_thinking_ablation.yaml`, O(1) streaming selection/analysis).
+- **Code & configs:** Branch `main` (`configs/exp_core_300.yaml`, `configs/exp_lcb_thinking_ablation.yaml`, `results/`, `scripts/build_paper_artifacts.py`, O(1) streaming selection/analysis).
 - **Frozen run archives (local, excluded from git):** `runs/exp-core-300-2026-compact.tar.gz` (96 MB) and `runs/exp-lcb-thinking-2026.tar.gz` (62 MB), containing all SQLite response caches, JSONL artifacts, container/dataset/model locks, CSV/MD/TeX tables, and 5 publication plots.
 - **Total verified project API spend:** **`$6.5987`** across all four runs (`pilot $0.2535` + `dev-24 $0.4775` + `Core-300 $4.8025` + `LCB Thinking $1.0651`).
